@@ -28,13 +28,24 @@ The helpers are static classes:
 state. Use it on browser-facing mutation routes alongside trusted host routing, current session/action or synchronizer
 tokens, and application authorization. The core policy is request-origin admission, not a complete CSRF defense.
 
+### Provider-initiated OIDC logout (1.1.0)
+
+On the configured server-to-server logout route, use `ServletOAuth.writeBackChannelLogoutResponse(client, request, response, sessions::endMatching)`.
+Supply the OIDC client associated with this endpoint. At sign-in, record the verified issuer,
+subject and optional provider session ID alongside the local session and client registration.
+The callback receives verified selectors. Match the issuer and every supplied selector in this
+client's session index. End all matching sessions and arrange revocation of their stored refresh
+tokens without `offline_access`. Return true after this work succeeds, including when no sessions
+match. A failed callback returns HTTP 400. The [session matching example](https://github.com/revetsec/revetsec/blob/main/docs/oidc-logout.md#receive-a-provider-initiated-logout)
+shows the transaction and the scope of each selector.
+
 ### Installation
 
-Adapter 1.x requires Revetsec core 1.0.0 or later. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3.
+The 1.1.0 adapter requires Revetsec core 1.1.0 or later. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3.
 
 Revetsec core and the Servlet API are `provided` dependencies of this adapter, so your application declares all three coordinates below. The adapter is compiled against `jakarta.servlet-api` 6.1.0 (Servlet 6.1). At runtime the Servlet API comes from your servlet container, so declare it `provided` (Maven) or `compileOnly` (Gradle).
 
-Revetsec core and this adapter are distributed through Maven Central. The Servlet API is also resolved from Central and supplied at runtime by the application container.
+See [available adapter versions on Maven Central](https://central.sonatype.com/artifact/com.revetsec/revetsec-servlet-jakarta/versions).
 
 #### Maven
 
@@ -42,12 +53,12 @@ Revetsec core and this adapter are distributed through Maven Central. The Servle
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-servlet-jakarta</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
 </dependency>
 <dependency>
   <groupId>jakarta.servlet</groupId>
@@ -65,8 +76,8 @@ repositories {
 }
 
 dependencies {
-  implementation 'com.revetsec:revetsec-servlet-jakarta:1.0.0'
-  implementation 'com.revetsec:revetsec:1.0.0'
+  implementation 'com.revetsec:revetsec-servlet-jakarta:1.1.0'
+  implementation 'com.revetsec:revetsec:1.1.0'
   compileOnly 'jakarta.servlet:jakarta.servlet-api:6.1.0'
 }
 ```

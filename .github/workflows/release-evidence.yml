@@ -138,7 +138,7 @@ jobs:
 
       - name: Build the unsigned release payloads
         run: >-
-          mvn -B -ntp -Prelease -Dgpg.skip=true -Dcentral.skipUpload=true
+          mvn -B -ntp -Prelease,api-diff -Dgpg.skip=true -Dcentral.skipUpload=true
           -Dmaven.javadoc.failOnWarnings=true
           -Drevetsec.core.javadoc.location="${RUNNER_TEMP}/revetsec-core-javadoc"
           clean verify
@@ -178,12 +178,17 @@ jobs:
 
       - name: Record the exact attestation identities
         env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
           PROVENANCE_ID: ${{ steps.provenance.outputs.attestation-id }}
           PROVENANCE_URL: ${{ steps.provenance.outputs.attestation-url }}
+          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
           SBOM_ID: ${{ steps.sbom.outputs.attestation-id }}
           SBOM_URL: ${{ steps.sbom.outputs.attestation-url }}
         run: |
+          cp "$PROVENANCE_BUNDLE" release-evidence/provenance.sigstore.json
+          cp "$SBOM_BUNDLE" release-evidence/sbom.sigstore.json
           python3 - <<'PY'
+          import hashlib
           import json
           import os
           from pathlib import Path
@@ -192,7 +197,7 @@ jobs:
           run_id = int(os.environ["GITHUB_RUN_ID"])
           run_attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
           document = {
-              "schema": "revetsec.release-attestations.v1",
+              "schema": "revetsec.release-attestations.v2",
               "repository": repository,
               "run": {
                   "id": run_id,
@@ -206,10 +211,12 @@ jobs:
               "attestations": {
                   "provenance": {
                       "id": int(os.environ["PROVENANCE_ID"]),
+                      "bundleSha256": hashlib.sha256(Path("release-evidence/provenance.sigstore.json").read_bytes()).hexdigest(),
                       "url": os.environ["PROVENANCE_URL"],
                   },
                   "sbom": {
                       "id": int(os.environ["SBOM_ID"]),
+                      "bundleSha256": hashlib.sha256(Path("release-evidence/sbom.sigstore.json").read_bytes()).hexdigest(),
                       "url": os.environ["SBOM_URL"],
                   },
               },
@@ -220,7 +227,7 @@ jobs:
           )
           PY
 
-      - name: Upload the unsigned evidence set
+      - name: Upload the release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence-${{ steps.release.outputs.artifact_id }}-${{ steps.release.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}

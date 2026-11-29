@@ -4,7 +4,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>com.revetsec</groupId>
 	<artifactId>revetsec-servlet-jakarta</artifactId>
-	<version>1.0.0</version>
+	<version>1.1.0-SNAPSHOT</version>
 	<packaging>jar</packaging>
 	<name>Revetsec Servlet Adapter (jakarta)</name>
 	<description>Revetsec helpers for jakarta.servlet applications: they pass HttpServletRequests to Revetsec core as raw input and write Revetsec results to HttpServletResponses.</description>
@@ -30,7 +30,7 @@
 		<connection>scm:git:git@github.com:revetsec/revetsec-servlet-jakarta.git</connection>
 		<developerConnection>scm:git:git@github.com:revetsec/revetsec-servlet-jakarta.git</developerConnection>
 		<url>https://github.com/revetsec/revetsec-servlet-jakarta</url>
-		<tag>v1.0.0</tag>
+		<tag>HEAD</tag>
 	</scm>
 
 	<!-- Sibling precedent. SNAPSHOTs are not published unless the owner authorizes it (D48). -->
@@ -49,14 +49,13 @@
 	</distributionManagement>
 
 	<properties>
+		<japicmp.maven.plugin.version>0.26.5</japicmp.maven.plugin.version>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 		<project.build.outputTimestamp>2026-09-01T00:00:00Z</project.build.outputTimestamp>
 
-		<!-- Adapter 1.x requires Revetsec core 1.0.0 or later. Until core 1.0.0 is released, CI builds core from
-		     the commit pinned in .github/workflows/ci.yml, and scripts/verify-core-drift.py checks that the pinned
-		     core's version equals this property. Never override it on the command line. -->
-		<revetsec.version>1.0.0</revetsec.version>
+		<!-- Compile transport adapters against the matching core API. -->
+		<revetsec.version>1.1.0-SNAPSHOT</revetsec.version>
 		<!-- The Jakarta Servlet API (Servlet 6.1, plan 10.1). The servlet container supplies it at runtime. -->
 		<jakarta.servlet.version>6.1.0</jakarta.servlet.version>
 
@@ -468,6 +467,57 @@
 								<phase>verify</phase>
 								<goals>
 									<goal>check</goal>
+								</goals>
+							</execution>
+						</executions>
+					</plugin>
+				</plugins>
+			</build>
+		</profile>
+		<!-- Compare the branch artifact to the published compatibility baseline. -->
+		<profile>
+			<id>api-diff</id>
+			<properties>
+				<revetsec.api.baseline.version>1.0.0</revetsec.api.baseline.version>
+			</properties>
+			<build>
+				<plugins>
+					<plugin>
+						<groupId>com.github.siom79.japicmp</groupId>
+						<artifactId>japicmp-maven-plugin</artifactId>
+						<version>${japicmp.maven.plugin.version}</version>
+						<configuration>
+							<oldVersion>
+								<dependency>
+									<groupId>${project.groupId}</groupId>
+									<artifactId>${project.artifactId}</artifactId>
+									<version>${revetsec.api.baseline.version}</version>
+									<type>jar</type>
+								</dependency>
+							</oldVersion>
+							<newVersion>
+								<file>
+									<path>${project.build.directory}/${project.build.finalName}.jar</path>
+								</file>
+							</newVersion>
+							<parameter>
+								<accessModifier>protected</accessModifier>
+								<onlyModified>true</onlyModified>
+								<excludes>
+									<exclude>com.revetsec.internal</exclude>
+									<exclude>com.revetsec.internal.*</exclude>
+								</excludes>
+								<breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
+								<breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>
+								<breakBuildOnSourceIncompatibleModifications>true</breakBuildOnSourceIncompatibleModifications>
+							</parameter>
+						</configuration>
+						<executions>
+							<execution>
+								<id>check-api-compatibility</id>
+								<phase>verify</phase>
+								<goals>
+									<goal>cmp</goal>
 								</goals>
 							</execution>
 						</executions>

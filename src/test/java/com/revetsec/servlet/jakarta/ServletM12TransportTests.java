@@ -15,6 +15,16 @@
  */
 package com.revetsec.servlet.jakarta;
 
+import com.revetsec.jose.Jwks;
+import com.revetsec.jose.JwksParseResult;
+import com.revetsec.jose.JwksPublisher;
+import com.revetsec.jose.JwsAlgorithm;
+import com.revetsec.jose.JwsSigner;
+import com.revetsec.jose.PublishedJwk;
+import com.revetsec.jose.StaticJwksSource;
+import com.revetsec.json.JsonObject;
+import com.revetsec.oidc.OidcClient;
+import com.revetsec.oidc.OidcProviderMetadata;
 import com.revetsec.SealingKey;
 import com.revetsec.StateSealer;
 import com.revetsec.oauth.BearerTokenResult;
@@ -45,6 +55,12 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyPairGenerator;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -59,6 +75,73 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Focused raw transport tests; the paired runners exercise actual Servlet containers. */
 final class ServletM12TransportTests {
+    @Test void backChannelLogoutAcknowledgesOnlyConfirmedSessionTermination() throws Exception {
+        var fixture = new LogoutFixture();
+        Map<String, List<String>> headers = Map.of("Content-Type", List.of("application/x-www-form-urlencoded"));
+        var ok = new CapturedResponse();
+        ServletOAuth.writeBackChannelLogoutResponse(fixture.client, request("POST", null, headers, stream(fixture.body)),
+                ok.response(), proof -> "subject".equals(proof.getSubject().orElseThrow()));
+        assertEquals(200, ok.status);
+        assertEquals(List.of("no-store"), ok.headers.get("Cache-Control"));
+        assertEquals(List.of("0"), ok.headers.get("Content-Length"));
+        var failed = new CapturedResponse();
+        ServletOAuth.writeBackChannelLogoutResponse(fixture.client, request("POST", null, headers, stream(fixture.body)),
+                failed.response(), proof -> false);
+        assertEquals(400, failed.status);
+        var unavailable = new CapturedResponse();
+        ServletOAuth.writeBackChannelLogoutResponse(fixture.client, request("POST", null, headers, stream(fixture.body)),
+                unavailable.response(), proof -> { throw new IllegalStateException("storage unavailable"); });
+        assertEquals(400, unavailable.status);
+        var oversized = new CapturedResponse();
+        var input = new CountingStream(80_000, null);
+        ServletOAuth.writeBackChannelLogoutResponse(fixture.client, request("POST", null, headers, input),
+                oversized.response(), proof -> fail());
+        assertEquals(400, oversized.status);
+        assertEquals(65_537, input.read);
+        var truncated = new CapturedResponse();
+        ServletOAuth.writeBackChannelLogoutResponse(fixture.client, request("POST", null,
+                Map.of("Content-Type", List.of("application/x-www-form-urlencoded"), "Content-Length",
+                        List.of(Integer.toString(fixture.body.length + 1))), stream(fixture.body)),
+                truncated.response(), proof -> fail());
+        assertEquals(400, truncated.status);
+        var wrongMethod = new CapturedResponse();
+        ServletOAuth.writeBackChannelLogoutResponse(fixture.client, request("GET", null, headers, stream(fixture.body)),
+                wrongMethod.response(), proof -> fail());
+        assertEquals(405, wrongMethod.status);
+        assertEquals(List.of("POST"), wrongMethod.headers.get("Allow"));
+    }
+
+    /** A short-lived signed logout request and an offline verifier for exactly one test RP. */
+    private static final class LogoutFixture {
+        final @NonNull OidcClient client;
+        final byte @NonNull [] body;
+        LogoutFixture() throws GeneralSecurityException {
+            String issuer = "https://issuer.example";
+            var generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            var pair = generator.generateKeyPair();
+            var key = PublishedJwk.withPublicKey(pair.getPublic()).keyId("test").build();
+            var jwks = assertInstanceOf(JwksParseResult.Succeeded.class,
+                    Jwks.fromJsonResult(JwksPublisher.fromKeys(List.of(key)).toJson())).getJwks();
+            var provider = OidcProviderMetadata.withIssuer(issuer)
+                    .authorizationEndpoint(URI.create(issuer + "/authorize")).tokenEndpoint(URI.create(issuer + "/token"))
+                    .jwksUri(URI.create(issuer + "/keys")).build();
+            var now = Instant.parse("2026-01-02T03:04:05Z");
+            client = OidcClient.withProviderMetadata(provider).clientId("rp")
+                    .jwksSource(StaticJwksSource.fromJwks(jwks)).redirectUri(URI.create("https://rp.example/callback"))
+                    .clock(Clock.fixed(now, ZoneOffset.UTC)).build();
+            var claims = JsonObject.builder().put("iss", issuer).put("sub", "subject")
+                    .put("aud", "rp").put("iat", now.getEpochSecond()).put("exp", now.plusSeconds(90).getEpochSecond())
+                    .put("jti", "fixture-event").put("events", JsonObject.builder()
+                            .put("http://schemas.openid.net/event/backchannel-logout", JsonObject.builder().build())
+                            .build()).build();
+            var signer = JwsSigner.fromRsaKeyPair(pair.getPrivate(), pair.getPublic(), JwsAlgorithm.RS256);
+            String token = signer.toCompactSerialization("JWT", "test", null, claims.toJson().getBytes(StandardCharsets.UTF_8),
+                    Duration.ofSeconds(2));
+            body = ("logout_token=" + token).getBytes(StandardCharsets.US_ASCII);
+        }
+    }
+
     @Test void oauthCallbackUsesRawQueryAndOriginalPostBody() throws Exception {
         var get = parsed(ServletOAuth.authorizationResponseResultFor(request("GET", "code=a%2Bb&state=abc", Map.of(),
                 new CountingStream(0, null))));
@@ -236,6 +319,7 @@ final class ServletM12TransportTests {
                 new Class<?>[]{HttpServletRequest.class}, (proxy, called, arguments) -> switch (called.getName()) {
                     case "getMethod" -> method;
                     case "getQueryString" -> query;
+                    case "getContentLengthLong" -> Long.parseLong(headers.getOrDefault("Content-Length", List.of("-1")).get(0));
                     case "getInputStream" -> stream;
                     case "getHeaders" -> Collections.enumeration(headers.getOrDefault((String) arguments[0], List.of()));
                     case "getHeaderNames" -> Collections.enumeration(headers.keySet());

@@ -1,6 +1,6 @@
 name: CI
 
-# revetsec-servlet-jakarta CI (plan §10.1, §10.3). Revetsec core is not on Maven Central yet, so every job that
+# revetsec-servlet-jakarta CI (plan §10.1, §10.3). The development core is pinned. Every job that
 # needs it checks out revetsec/revetsec at the pinned commit in REVETSEC_CORE_SHA, installs it into the
 # runner's local Maven repository with -DskipTests -Dmaven.javadoc.skip=true, and builds this adapter
 # against it (the verify-soklet-candidate pattern of Soklet's adapters). The pin moves only by pull request.
@@ -10,7 +10,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop, 'feature/**']
+    branches: [main, develop, 'feature/**', 'release/**']
   pull_request:
   workflow_dispatch:
 
@@ -160,8 +160,8 @@ jobs:
       - name: Install Revetsec core at the pin
         run: mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
 
-      - name: Verify
-        run: mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true verify
+      - name: Verify tests and compatibility with the published API
+        run: mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true -Papi-diff verify
 
       - name: Upload test reports
         if: failure()
@@ -306,12 +306,15 @@ jobs:
         run: |
           url=$(python3 -c 'import json; print(json.load(open("adapter/verification/scim-container/runtime.json"))["url"])')
           curl --fail --location --proto '=https' --tlsv1.2 "$url" --output "$RUNNER_TEMP/tomcat.tar.gz"
+      - name: Read candidate JAR paths from Maven POMs
+        run: python3 adapter/scripts/ci-artifact-paths.py >> "$GITHUB_ENV"
+
       - name: Qualify actual User and Group routes
         run: >-
           python3 adapter/verification/scim-container/run.py
           --tomcat-archive "$RUNNER_TEMP/tomcat.tar.gz"
-          --core-jar core/target/revetsec-1.0.0.jar
-          --adapter-jar adapter/target/revetsec-servlet-jakarta-1.0.0.jar
+          --core-jar "${CORE_JAR}"
+          --adapter-jar "${ADAPTER_JAR}"
           --java-home "$JAVA_HOME"
           --output "$RUNNER_TEMP/scim-container-evidence"
       - name: Upload redacted container receipt
@@ -358,6 +361,9 @@ jobs:
           rm -rf ~/.m2/repository/com/revetsec
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
           mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true package
+      - name: Read candidate JAR paths from Maven POMs
+        run: python3 adapter/scripts/ci-artifact-paths.py >> "$GITHUB_ENV"
+
       - name: Compile paired M12 cookbook sources
         run: |
           # Maven still resolves this example's unpublished test-only siblings with maven.test.skip.
@@ -375,7 +381,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/m12-recipes"
           find core/examples/postgresql-pending-store/src/main/java -type f -name '*.java' -print0 |
             xargs -0 "$JAVA_HOME/bin/javac" --release 17 -proc:none -Xlint:all -Werror \
-              -cp "core/target/revetsec-1.0.0.jar:adapter/target/revetsec-servlet-jakarta-1.0.0.jar:$servlet_api_jar:$pyranid_jar:$jspecify_jar:$jsr305_jar" \
+              -cp "${CORE_JAR}:${ADAPTER_JAR}:$servlet_api_jar:$pyranid_jar:$jspecify_jar:$jsr305_jar" \
               -d "$RUNNER_TEMP/m12-recipes" \
               adapter/docs/ServletWorkflowRecipes.java adapter/docs/ServletDurableBackendRecipe.java
       - name: Download the reviewed Servlet runtime
@@ -386,8 +392,8 @@ jobs:
         run: >-
           python3 adapter/verification/m12-container/calibrate.py
           --tomcat-archive "$RUNNER_TEMP/tomcat.tar.gz"
-          --core-jar core/target/revetsec-1.0.0.jar
-          --adapter-jar adapter/target/revetsec-servlet-jakarta-1.0.0.jar
+          --core-jar "${CORE_JAR}"
+          --adapter-jar "${ADAPTER_JAR}"
           --java-home "$JAVA_HOME"
           --output "$RUNNER_TEMP/m12-container-evidence"
       - name: Upload redacted container receipt
@@ -441,12 +447,15 @@ jobs:
         run: |
           url=$(python3 -c 'import json; print(json.load(open("adapter/verification/saml-container/runtime.json"))["url"])')
           curl --fail --location --proto '=https' --tlsv1.2 "$url" --output "$RUNNER_TEMP/tomcat.tar.gz"
+      - name: Read candidate JAR paths from Maven POMs
+        run: python3 adapter/scripts/ci-artifact-paths.py >> "$GITHUB_ENV"
+
       - name: Qualify signed SAML POST logout in Tomcat
         run: >-
           python3 adapter/verification/saml-container/run.py
           --tomcat-archive "$RUNNER_TEMP/tomcat.tar.gz"
-          --core-jar core/target/revetsec-1.0.0.jar
-          --adapter-jar adapter/target/revetsec-servlet-jakarta-1.0.0.jar
+          --core-jar "${CORE_JAR}"
+          --adapter-jar "${ADAPTER_JAR}"
           --java-home "$JAVA_HOME"
           --output "$RUNNER_TEMP/saml-container-evidence"
       - name: Upload redacted container receipt
@@ -497,12 +506,15 @@ jobs:
         run: |
           url=$(python3 -c 'import json; print(json.load(open("adapter/verification/m12-container/runtime.json"))["url"])')
           curl --fail --location --proto '=https' --tlsv1.2 "$url" --output "$RUNNER_TEMP/tomcat.tar.gz"
+      - name: Read candidate JAR paths from Maven POMs
+        run: python3 adapter/scripts/ci-artifact-paths.py >> "$GITHUB_ENV"
+
       - name: Qualify TOTP and recovery routes in Tomcat
         run: >-
           python3 adapter/verification/totp-container/run.py
           --tomcat-archive "$RUNNER_TEMP/tomcat.tar.gz"
-          --core-jar core/target/revetsec-1.0.0.jar
-          --adapter-jar adapter/target/revetsec-servlet-jakarta-1.0.0.jar
+          --core-jar "${CORE_JAR}"
+          --adapter-jar "${ADAPTER_JAR}"
           --java-home "$JAVA_HOME"
           --output "$RUNNER_TEMP/totp-container-evidence"
       - name: Upload redacted container receipt
@@ -553,13 +565,16 @@ jobs:
         run: |
           url=$(python3 -c 'import json; print(json.load(open("adapter/verification/m12-container/runtime.json"))["url"])')
           curl --fail --location --proto '=https' --tlsv1.2 "$url" --output "$RUNNER_TEMP/tomcat.tar.gz"
+      - name: Read candidate JAR paths from Maven POMs
+        run: python3 adapter/scripts/ci-artifact-paths.py >> "$GITHUB_ENV"
+
       - name: Qualify JWKS publication in Tomcat
         run: >-
           python3 adapter/verification/jwks-container/run.py
           --tomcat-archive "$RUNNER_TEMP/tomcat.tar.gz"
-          --core-jar core/target/revetsec-1.0.0.jar
+          --core-jar "${CORE_JAR}"
           --core-source core
-          --adapter-jar adapter/target/revetsec-servlet-jakarta-1.0.0.jar
+          --adapter-jar "${ADAPTER_JAR}"
           --java-home "$JAVA_HOME"
           --output "$RUNNER_TEMP/jwks-container-evidence"
       - name: Upload redacted container receipt

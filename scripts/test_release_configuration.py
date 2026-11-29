@@ -160,6 +160,7 @@ class ReleaseConfigurationTests(unittest.TestCase):
             "id: provenance",
             "id: sbom",
             "ATTESTATIONS.json",
+            "name: Build and attest release payloads",
             "outputs.attestation-id",
             "outputs.attestation-url",
         )

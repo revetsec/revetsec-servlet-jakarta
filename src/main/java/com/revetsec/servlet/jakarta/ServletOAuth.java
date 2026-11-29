@@ -17,16 +17,21 @@ package com.revetsec.servlet.jakarta;
 
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.revetsec.oauth.AuthorizationResponse;
+import com.revetsec.oidc.OidcBackChannelLogoutResult;
+import com.revetsec.oidc.OidcClient;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
 
 import javax.annotation.concurrent.ThreadSafe;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.function.Predicate;
 
 import static java.util.Objects.requireNonNull;
 
@@ -36,6 +41,7 @@ import static java.util.Objects.requireNonNull;
  */
 @ThreadSafe
 public final class ServletOAuth {
+    private static final int MAXIMUM_LOGOUT_BODY_BYTES = 65_536;
     private static final int MAXIMUM_CALLBACK_BODY_BYTES = 32_768;
 
     private ServletOAuth() { }
@@ -68,6 +74,61 @@ public final class ServletOAuth {
             contentTypes.add(requireNonNull(values.nextElement()));
         return ServletOAuthCallbackResult.fromParseResult(
                 AuthorizationResponse.fromFormBodyResult(body, List.copyOf(contentTypes), request.getQueryString()));
+    }
+
+    /**
+     * Reads a bounded POST from the configured relying party's back-channel logout endpoint.
+     * Only a verified token is offered to the application's synchronous session termination
+     * callback. Return true after all matching sessions have been ended, including when none
+     * match. False or a runtime exception from that callback produces HTTP 400. Configure
+     * connector timeouts and invoke this helper before Servlet parameter decoding.
+     * @param client the relying party client for this configured endpoint
+     * @param request the routed request
+     * @param response the application-owned response
+     * @param endSessions application session termination for this client
+     * @since 1.1.0
+     */
+    public static void writeBackChannelLogoutResponse(@NonNull OidcClient client,
+            @NonNull HttpServletRequest request, @NonNull HttpServletResponse response,
+            @NonNull Predicate<OidcBackChannelLogoutResult.@NonNull Verified> endSessions) {
+        requireNonNull(client);
+        requireNonNull(request);
+        requireNonNull(response);
+        requireNonNull(endSessions);
+        response.setHeader("Cache-Control", "no-store");
+        response.setContentLength(0);
+        if (!"POST".equals(request.getMethod())) {
+            response.setHeader("Allow", "POST");
+            response.setStatus(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
+            return;
+        }
+        response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+        long declaredLength = request.getContentLengthLong();
+        if (declaredLength > MAXIMUM_LOGOUT_BODY_BYTES) return;
+
+        List<String> contentTypes = new ArrayList<>(2);
+        Enumeration<String> values = request.getHeaders("Content-Type");
+        if (values != null) while (values.hasMoreElements() && contentTypes.size() < 2)
+            contentTypes.add(requireNonNull(values.nextElement()));
+        byte[] body;
+        try {
+            body = request.getInputStream().readNBytes(MAXIMUM_LOGOUT_BODY_BYTES + 1);
+        } catch (IOException unreadable) {
+            if (unreadable instanceof InterruptedIOException && !(unreadable instanceof SocketTimeoutException))
+                Thread.currentThread().interrupt();
+            return;
+        }
+        if (body.length > MAXIMUM_LOGOUT_BODY_BYTES || (declaredLength >= 0 && body.length != declaredLength)) return;
+        var result = client.verifyBackChannelLogoutResult(contentTypes, body);
+        if (result instanceof OidcBackChannelLogoutResult.Verified verified) {
+            boolean completed;
+            try {
+                completed = endSessions.test(verified);
+            } catch (RuntimeException unavailable) {
+                return;
+            }
+            if (completed) response.setStatus(HttpServletResponse.SC_OK);
+        }
     }
 
     /** Writes an application-approved absolute HTTP(S) redirect without Servlet URL rewriting.
