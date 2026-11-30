@@ -4,7 +4,7 @@
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>com.revetsec</groupId>
 	<artifactId>revetsec-servlet-jakarta</artifactId>
-	<version>1.1.0-SNAPSHOT</version>
+	<version>1.1.0</version>
 	<packaging>jar</packaging>
 	<name>Revetsec Servlet Adapter (jakarta)</name>
 	<description>Revetsec helpers for jakarta.servlet applications: they pass HttpServletRequests to Revetsec core as raw input and write Revetsec results to HttpServletResponses.</description>
@@ -30,7 +30,7 @@
 		<connection>scm:git:git@github.com:revetsec/revetsec-servlet-jakarta.git</connection>
 		<developerConnection>scm:git:git@github.com:revetsec/revetsec-servlet-jakarta.git</developerConnection>
 		<url>https://github.com/revetsec/revetsec-servlet-jakarta</url>
-		<tag>HEAD</tag>
+		<tag>v1.1.0</tag>
 	</scm>
 
 	<!-- Sibling precedent. SNAPSHOTs are not published unless the owner authorizes it (D48). -->
@@ -55,7 +55,7 @@
 		<project.build.outputTimestamp>2026-09-01T00:00:00Z</project.build.outputTimestamp>
 
 		<!-- Compile transport adapters against the matching core API. -->
-		<revetsec.version>1.1.0-SNAPSHOT</revetsec.version>
+		<revetsec.version>1.1.0</revetsec.version>
 		<!-- The Jakarta Servlet API (Servlet 6.1, plan 10.1). The servlet container supplies it at runtime. -->
 		<jakarta.servlet.version>6.1.0</jakarta.servlet.version>
 
@@ -69,8 +69,7 @@
 		<maven.gpg.plugin.version>3.2.8</maven.gpg.plugin.version>
 		<cyclonedx.maven.plugin.version>2.9.3</cyclonedx.maven.plugin.version>
 		<central.publishing.plugin.version>0.12.0</central.publishing.plugin.version>
-		<!-- A release build creates a complete local Central bundle. Upload requires an explicit owner override. -->
-		<central.skipUpload>true</central.skipUpload>
+		<central.skipUpload>false</central.skipUpload>
 
 		<!-- Analysis profiles -->
 		<error.prone.version>2.50.0</error.prone.version>
@@ -310,11 +309,7 @@
 	</dependencies>
 
 	<profiles>
-		<!--
-			Publishing (plan 10.5). Nothing is published without the owner's explicit authorization, `mvn deploy` is
-			never run from a developer machine, and this adapter is published only together with or after Revetsec
-			core. The Central Portal deployment is left for a manual publish in the Portal UI.
-		-->
+		<!-- The owner runs the release profile to upload signed artifacts for manual publication. -->
 		<profile>
 			<id>release</id>
 			<build>
