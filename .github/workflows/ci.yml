@@ -18,7 +18,7 @@ env:
   # ==================================================================================================
   # Pushed core baseline used by all adapter workflows. Move the full SHA explicitly for later core changes.
   # ==================================================================================================
-  REVETSEC_CORE_SHA: 'f280fd1dc5c722342a4595f771b24165cb308a5a'
+  REVETSEC_CORE_SHA: '51ec6de3030edfec404c887bd887688684337073'
 
 permissions:
   contents: read
