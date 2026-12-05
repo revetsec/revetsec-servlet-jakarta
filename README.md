@@ -41,7 +41,7 @@ shows the transaction and the scope of each selector.
 
 ### Installation
 
-The 1.1.0 adapter requires Revetsec core 1.1.0 or later. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3.
+The 1.1.0 adapter requires Revetsec core 1.1.0 or later. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides ML-DSA; see the core [post-quantum guide](https://github.com/revetsec/revetsec/blob/main/docs/post-quantum.md).
 
 Revetsec core and the Servlet API are `provided` dependencies of this adapter, so your application declares all three coordinates below. The adapter is compiled against `jakarta.servlet-api` 6.1.0 (Servlet 6.1). At runtime the Servlet API comes from your servlet container, so declare it `provided` (Maven) or `compileOnly` (Gradle).
 

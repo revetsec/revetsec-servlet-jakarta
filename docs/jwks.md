@@ -25,19 +25,22 @@ var publisher = JwksPublisher.withKeys(List.of(publicKey))
     .build();
 ```
 
-Only the public key is required. `keyId`, `algorithm` and `certificateChain` are optional; omitted algorithms remain unspecified. The builder derives public JWK parameters from the key, validates a supplied algorithm against its key type, and snapshots the supplied certificate chain. The leaf certificate must match the public key. A supplied chain is checked for certificate order and signatures, and a certificate's key-usage extension must permit the appropriate signing or certificate-signing use. This does not perform PKIX trust validation or certificate validity-time checks.
+For RSA, EC and Ed25519 keys, only the public key is required: `keyId`, `algorithm` and `certificateChain` are optional, and omitted algorithms remain unspecified. ML-DSA keys require `algorithm` and do not accept a certificate chain. The builder derives public JWK parameters from the key, validates a supplied algorithm against its key type, and snapshots the supplied certificate chain. The leaf certificate must match the public key. A supplied chain is checked for certificate order and signatures, and a certificate's key-usage extension must permit the appropriate signing or certificate-signing use. This does not perform PKIX trust validation or certificate validity-time checks.
 
 The published key contains `use: "sig"`. A supplied certificate chain adds `x5c` as standard-base64 DER certificates, and `x5t` and `x5t#S256` as base64url thumbprints of the leaf certificate. No private key is accepted by this API.
 
 Supported key and algorithm combinations are:
 
-| Public key | Optional algorithms |
+| Public key | Algorithms |
 | --- | --- |
 | RSA | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512` |
 | EC P-256 | `ES256` |
 | EC P-384 | `ES384` |
 | EC P-521 | `ES512` |
 | Ed25519 | `ED25519`, legacy `EDDSA` |
+| ML-DSA | `ML_DSA_44`, `ML_DSA_65` or `ML_DSA_87` (required) |
+
+ML-DSA keys need Revetsec core 1.1.0 or later. Publishing one needs no ML-DSA support in the Java runtime, but signing and verifying ML-DSA tokens need a runtime that provides it; see the [post-quantum guide](https://github.com/revetsec/revetsec/blob/main/docs/post-quantum.md).
 
 HMAC keys are not publishable because they are shared secrets. For a key without certificate metadata, use the same builder and omit `certificateChain(...)`.
 

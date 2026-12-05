@@ -14,7 +14,7 @@ No contributor license agreement is required at this time.
 
 You need JDK 17 or newer (17.0.3 at minimum), Maven 3.9 or newer, and Python 3 for the drift check. The adapter targets Java 17 whichever JDK runs the build.
 
-The build resolves Revetsec core 1.0.0 from Maven Central. To test a coordinated core change, install the matching core source first; otherwise run the adapter build directly:
+The build resolves Revetsec core 1.1.0 from Maven Central. To test a coordinated core change, install the matching core source first; otherwise run the adapter build directly:
 
 ```shell
 $ export JAVA_HOME=/absolute/path/to/jdk-17
@@ -22,7 +22,7 @@ $ export PATH="$JAVA_HOME/bin:$PATH"
 $ mvn -B -ntp -Dmaven.javadoc.skip=true verify
 ```
 
-The build compiles, runs every test (including the contract tests) and packages the JAR. Use `install` instead of `verify` to put `1.0.0` into your local Maven repository.
+The build compiles, runs every test (including the contract tests) and packages the JAR. Use `install` instead of `verify` to put `1.1.0` into your local Maven repository.
 
 The routine CI verification commands pass `-Dmaven.javadoc.skip=true`. A dedicated gate runs Maven on Java 17 and Javadoc on checksum-pinned Corretto 26, with warnings fatal. Core types link to `https://javadoc.revetsec.com/` through core's locally generated index, so install core with its Javadoc first, then pass that index to the adapter:
 

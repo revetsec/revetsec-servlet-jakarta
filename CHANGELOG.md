@@ -11,6 +11,7 @@ Requires Revetsec core 1.1.0, Jakarta Servlet API 6.1.0 and Java 17 or newer.
 ### Added
 
 - Added a transport helper for provider-initiated OIDC back-channel logout. The receiver confirms success after the application finishes terminating matching sessions.
+- The [JWKS publication guide](docs/jwks.md) covers ML-DSA public keys, which need Revetsec core 1.1.0. Publishing one needs no ML-DSA support in the Java runtime.
 
 ## 1.0.0 (2026-11-16)
 
