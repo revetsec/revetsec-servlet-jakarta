@@ -293,8 +293,21 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(r'! "$REVETSEC_CORE_SHA" =~ ^[0-9a-f]{40}$', job)
                 self.assertLess(job.index("name: Validate the core pin"), job.index("repository: revetsec/revetsec"))
                 if "-f core/pom.xml" in job:
-                    self.assertLess(job.index("rm -rf ~/.m2/repository/com/revetsec"), job.index("-f core/pom.xml"))
+                    clear_core = "python3 adapter/scripts/ci-clear-pinned-core.py"
+                    self.assertNotIn("rm -rf ~/.m2/repository/com/revetsec", job)
+                    self.assertEqual(2, job.count(clear_core))
+                    self.assertLess(job.index("cache: maven"), job.index(clear_core))
+                    if name == "test":
+                        self.assertIn("cache-dependency-path: |\n"
+                                      "            adapter/pom.xml\n            core/pom.xml", job)
+                    else:
+                        self.assertNotIn("cache-dependency-path:", job)
+                    self.assertLess(job.index(clear_core), job.index("-f core/pom.xml"))
                     self.assertLess(job.index("-f core/pom.xml"), job.index("-f adapter/pom.xml"))
+                    self.assertLess(job.rindex("-f adapter/pom.xml"), job.rindex(clear_core))
+                    final_step = "Clear locally installed core before saving the Maven cache"
+                    self.assertEqual(final_step, re.findall(r"(?m)^      - name: (.+)$", job)[-1])
+                    self.assertIn(f"      - name: {final_step}\n        run: {clear_core}", job)
 
     def test_core_is_installed_without_tests_and_only_the_javadoc_gate_builds_its_javadoc(self):
         build_jobs = {name: job for name, job in self.jobs().items() if "-f core/pom.xml" in job}

@@ -18,7 +18,7 @@ env:
   # ==================================================================================================
   # Pushed core baseline used by all adapter workflows. Move the full SHA explicitly for later core changes.
   # ==================================================================================================
-  REVETSEC_CORE_SHA: '51ec6de3030edfec404c887bd887688684337073'
+  REVETSEC_CORE_SHA: '21035fe286acd7a3392853724325a41141530f32'
 
 permissions:
   contents: read
@@ -152,10 +152,14 @@ jobs:
           distribution: corretto
           java-version: ${{ matrix.jdk }}
           cache: maven
+          # Share a cache across API-diff legs that all resolve the published baseline.
+          cache-dependency-path: |
+            adapter/pom.xml
+            core/pom.xml
 
-      # The Maven cache may hold a Revetsec core from an earlier run; build only against the pinned one.
-      - name: Remove cached Revetsec artifacts
-        run: rm -rf ~/.m2/repository/com/revetsec
+      # Rebuild the pinned core while retaining downloaded compatibility baselines.
+      - name: Clear cached pinned core
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
       - name: Install Revetsec core at the pin
         run: mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
@@ -171,6 +175,9 @@ jobs:
           path: adapter/target/surefire-reports
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
 
   javadoc:
@@ -215,10 +222,13 @@ jobs:
 
       - name: Build pinned core with its Javadoc index and warnings-fatal adapter Javadoc
         run: |
-          rm -rf ~/.m2/repository/com/revetsec
+          python3 adapter/scripts/ci-clear-pinned-core.py
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.failOnWarnings=true install
           mvn -B -ntp -f adapter/pom.xml -DskipTests -Dmaven.javadoc.failOnWarnings=true \
             -Drevetsec.core.javadoc.location="$GITHUB_WORKSPACE/core/target/reports/apidocs" verify
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
   # Gating. Error Prone + NullAway and SpotBugs + FindSecBugs need JDK 21; the release target stays 17.
   static-analysis:
@@ -258,14 +268,17 @@ jobs:
           java-version: '21'
           cache: maven
 
-      - name: Remove cached Revetsec artifacts
-        run: rm -rf ~/.m2/repository/com/revetsec
+      - name: Clear cached pinned core
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
       - name: Install Revetsec core at the pin
         run: mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
 
       - name: Error Prone, NullAway, SpotBugs and FindSecBugs
         run: mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true -Pstatic-analysis,spotbugs verify
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
   scim-container:
     name: SCIM Real Servlet Container (JDK 21)
@@ -299,7 +312,7 @@ jobs:
           cache: maven
       - name: Build pinned core and adapter
         run: |
-          rm -rf ~/.m2/repository/com/revetsec
+          python3 adapter/scripts/ci-clear-pinned-core.py
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
           mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true package
       - name: Download the reviewed Servlet runtime
@@ -325,6 +338,9 @@ jobs:
           path: ${{ runner.temp }}/scim-container-evidence/RESULT.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
   m12-container:
     name: M12 OAuth Bearer Issuer WebAuthn Real Servlet Container (JDK 21)
@@ -358,7 +374,7 @@ jobs:
           cache: maven
       - name: Build pinned core and adapter
         run: |
-          rm -rf ~/.m2/repository/com/revetsec
+          python3 adapter/scripts/ci-clear-pinned-core.py
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
           mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true package
       - name: Read candidate JAR paths from Maven POMs
@@ -408,6 +424,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
+
   saml-container:
     name: SAML Real Servlet Container (JDK 21)
     runs-on: ubuntu-24.04
@@ -440,7 +459,7 @@ jobs:
           cache: maven
       - name: Build pinned core and adapter
         run: |
-          rm -rf ~/.m2/repository/com/revetsec
+          python3 adapter/scripts/ci-clear-pinned-core.py
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
           mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true package
       - name: Download the reviewed Servlet runtime
@@ -466,6 +485,9 @@ jobs:
           path: ${{ runner.temp }}/saml-container-evidence/RESULT.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
   totp-container:
     name: TOTP Real Servlet Container (JDK 17)
@@ -499,7 +521,7 @@ jobs:
           cache: maven
       - name: Build pinned core and adapter
         run: |
-          rm -rf ~/.m2/repository/com/revetsec
+          python3 adapter/scripts/ci-clear-pinned-core.py
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
           mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true package
       - name: Download the reviewed Servlet runtime
@@ -525,6 +547,9 @@ jobs:
           path: ${{ runner.temp }}/totp-container-evidence/RESULT.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
 
   jwks-container:
     name: JWKS Real Servlet Container (JDK 17)
@@ -558,7 +583,7 @@ jobs:
           cache: maven
       - name: Build pinned core and adapter
         run: |
-          rm -rf ~/.m2/repository/com/revetsec
+          python3 adapter/scripts/ci-clear-pinned-core.py
           mvn -B -ntp -f core/pom.xml -DskipTests -Dmaven.javadoc.skip=true install
           mvn -B -ntp -f adapter/pom.xml -Dmaven.javadoc.skip=true package
       - name: Download the reviewed Servlet runtime
@@ -585,3 +610,6 @@ jobs:
           path: ${{ runner.temp }}/jwks-container-evidence/RESULT.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Clear locally installed core before saving the Maven cache
+        run: python3 adapter/scripts/ci-clear-pinned-core.py
