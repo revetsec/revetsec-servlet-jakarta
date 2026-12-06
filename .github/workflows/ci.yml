@@ -18,7 +18,7 @@ env:
   # ==================================================================================================
   # Pushed core baseline used by all adapter workflows. Move the full SHA explicitly for later core changes.
   # ==================================================================================================
-  REVETSEC_CORE_SHA: '21035fe286acd7a3392853724325a41141530f32'
+  REVETSEC_CORE_SHA: 'bfb5f378c6bcdf14b935a957ad57bd03bc8b6c4e'
 
 permissions:
   contents: read
@@ -266,7 +266,15 @@ jobs:
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      - name: Cache Maven dependencies for static analysis
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-${{ hashFiles('adapter/pom.xml', 'core/pom.xml', 'adapter/.mvn/**', 'core/.mvn/**') }}
+          restore-keys: |
+            maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-
 
       - name: Clear cached pinned core
         run: python3 adapter/scripts/ci-clear-pinned-core.py

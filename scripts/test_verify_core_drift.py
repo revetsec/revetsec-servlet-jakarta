@@ -296,7 +296,19 @@ class WorkflowTests(unittest.TestCase):
                     clear_core = "python3 adapter/scripts/ci-clear-pinned-core.py"
                     self.assertNotIn("rm -rf ~/.m2/repository/com/revetsec", job)
                     self.assertEqual(2, job.count(clear_core))
-                    self.assertLess(job.index("cache: maven"), job.index(clear_core))
+                    if name == "static-analysis":
+                        cache_step = job.index("name: Cache Maven dependencies for static analysis")
+                        self.assertLess(job.index("cache-jdk: true"), cache_step)
+                        self.assertLess(cache_step, job.index(clear_core))
+                        self.assertNotIn("cache: maven", job)
+                        self.assertIn("uses: actions/cache@", job)
+                        self.assertIn("path: ~/.m2/repository", job)
+                        prefix = "maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-"
+                        self.assertIn("key: " + prefix + "${{ hashFiles('adapter/pom.xml', 'core/pom.xml', "
+                                      "'adapter/.mvn/**', 'core/.mvn/**') }}", job)
+                        self.assertIn("restore-keys: |\n            " + prefix, job)
+                    else:
+                        self.assertLess(job.index("cache: maven"), job.index(clear_core))
                     if name == "test":
                         self.assertIn("cache-dependency-path: |\n"
                                       "            adapter/pom.xml\n            core/pom.xml", job)
