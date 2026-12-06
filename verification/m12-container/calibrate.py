@@ -34,8 +34,9 @@ def sha(path):
 
 def cases(namespace):
     root = "src/main/java/com/revetsec/servlet/" + namespace + "/"
+    redirect_context = '        response.setHeader("Location", value);\n'
     return [
-        dict(id="oauth-redirect-cache", target=root+"ServletOAuth.java", old='        response.setHeader("Cache-Control", "no-store");', new='        response.setHeader("Cache-Control", "public");', expected="oauth-redirect-policy"),
+        dict(id="oauth-redirect-cache", target=root+"ServletOAuth.java", context=redirect_context, old='        response.setHeader("Cache-Control", "no-store");', new='        response.setHeader("Cache-Control", "public");', expected="oauth-redirect-policy"),
         dict(id="oauth-query-double-decode", target=root+"ServletOAuth.java", old='query == null ? "" : query', new='query == null ? "" : java.net.URLDecoder.decode(query, java.nio.charset.StandardCharsets.UTF_8)', expected="oauth-raw-query"),
         dict(id="bearer-first-value", target=root+"ServletBearer.java", old='values.size() < 2', new='values.size() < 1', expected="bearer-physical-duplicates"),
         dict(id="issuer-redirect-status", target=root+"ServletOAuthAuthorizationServer.java", old='response.setStatus(prepared.getStatusCode());', new='response.setStatus(prepared.getStatusCode() == 303 ? 200 : prepared.getStatusCode());', expected="issuer-approved-redirect"),
@@ -44,6 +45,15 @@ def cases(namespace):
         dict(id="webauthn-ignore-method", target=root+"ServletWebAuthn.java", old='if (!"POST".equals(request.getMethod()) || !jsonContentType(request))', new='if (!jsonContentType(request))', expected="adapter-webauthn-body-method"),
         dict(id="issuer-header-overflow-throws", target=root+"ServletOAuthAuthorizationServer.java", old='return Map.of("", List.of());', new='throw new IllegalArgumentException("Planted header cutoff defect");', expected="adapter-issuer-header-name-overflow"),
     ]
+
+
+def source_anchor_offset(source, case):
+    """Find the one location for a fixture in the original source."""
+    context = case.get("context", "")
+    anchor = context + case["old"]
+    if source.count(anchor) != 1:
+        raise RuntimeError("plant-pattern-not-unique")
+    return source.index(anchor) + len(context)
 
 
 def source_inputs(repo):
@@ -178,9 +188,9 @@ def calibrate(args, repo):
                 try:
                     source = private/(case["id"]+"-source"); snapshot(control_source, source)
                     target = source/case["target"]; text = target.read_text()
-                    if text.count(case["old"]) != 1:
-                        raise RuntimeError("plant-pattern-not-unique")
-                    target.write_text(text.replace(case["old"], case["new"]))
+                    start = source_anchor_offset(text, case)
+                    end = start + len(case["old"])
+                    target.write_text(text[:start] + case["new"] + text[end:])
                     row.update(beforeSourceSha256=hashlib.sha256(text.encode()).hexdigest(), afterSourceSha256=sha(target))
                     jar, classes = compile_adapter(source, args.adapter_jar, args.core_jar, api, annotations, args.java_home, private/(case["id"]+"-build"))
                     changed = {name:dict(before=control_classes[name], after=value) for name,value in classes.items() if control_classes[name] != value}

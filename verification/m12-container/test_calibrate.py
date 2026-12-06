@@ -88,8 +88,13 @@ class CalibrationTests(unittest.TestCase):
             if not (repo / ("src/main/java/com/revetsec/servlet/" + namespace)).is_dir(): continue
             for case in cases:
                 source = (repo / case["target"]).read_text()
-                self.assertEqual(1, source.count(case["old"]), case["id"])
-                self.assertNotEqual(source, source.replace(case["old"], case["new"]))
+                offset = CALIBRATION.source_anchor_offset(source, case)
+                self.assertTrue(source.startswith(case["old"], offset), case["id"])
+                self.assertNotEqual(case["old"], case["new"])
+                if case["id"] == "oauth-redirect-cache":
+                    declaration = source.index("    public static void writeRedirect(")
+                    method_end = source.index("\n    }", declaration)
+                    self.assertTrue(declaration < offset < method_end, case["id"])
                 self.assertNotIn("\npackage ", case["new"])
 
     def test_both_entry_points_refuse_optimized_python(self):
