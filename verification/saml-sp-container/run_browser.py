@@ -68,7 +68,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletSamlSpRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe, fixture/"SamlSpServlet.java", fixture/"SamlSpFixture.java"]
     browser_source=fixture/"browser-check.mjs"
     auditor = repo/"verification/nullability/NullabilityAudit.java"

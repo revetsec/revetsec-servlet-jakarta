@@ -47,6 +47,8 @@ public final class ServletPasskeyActionsRecipe extends HttpServlet {
     private static final long serialVersionUID=1L;
     static final @NonNull String COOKIE="__Host-passkey-actions";
     static final int MAXIMUM_BODY=65_536;
+    /** A browser sends every cookie for the host in one field, so it has its own budget apart from the other headers. */
+    private static final int COOKIE_LIMIT=16_384;
     private final @NonNull String authority,rpId,namespace,operatorAccessKey;
     private final @NonNull BrowserRequestOriginPolicy browserOriginPolicy;
     private final byte @NonNull [] account;
@@ -105,7 +107,7 @@ public final class ServletPasskeyActionsRecipe extends HttpServlet {
         if(!request.getMethod().equals("POST"))throw new Denied(405);
         if(!(ServletBrowserRequestOrigins.browserRequestOriginResultFor(this.browserOriginPolicy,request) instanceof BrowserRequestOriginResult.Allowed))throw new Denied(403);
         if(path.equals("/session")){
-            empty(request);if(headers.containsKey("cookie"))throw new Denied(400);Session fresh=this.sessions.begin();return session(fresh);
+            empty(request);if(cookie(headers)!=null)throw new Denied(400);Session fresh=this.sessions.begin();return session(fresh);
         }
         Session session=find(headers);if(session==null||!equal(session.csrf,one(headers,"x-csrf-token")))throw new Denied(403);
         if(path.equals("/access-login")){
@@ -119,7 +121,7 @@ public final class ServletPasskeyActionsRecipe extends HttpServlet {
             WebAuthnAuthenticationResult result=this.relyingParty.completeAuthenticationResult(ceremony,body,session.binding);
             if(result instanceof WebAuthnAuthenticationResult.Succeeded success){
                 WebAuthnAuthentication proof=success.getAuthentication();byte[] handle=proof.getUserHandle();boolean approved;
-                try{approved=proof.getKind()==WebAuthnAuthentication.Kind.SIGN_IN&&this.namespace.equals(proof.getCredentialNamespace())&&this.rpId.equals(proof.getRelyingPartyId())&&MessageDigest.isEqual(this.account,handle);}finally{Arrays.fill(handle,(byte)0);}
+                try{approved=proof.isUserVerificationEstablished()&&this.namespace.equals(proof.getCredentialNamespace())&&this.rpId.equals(proof.getRelyingPartyId())&&MessageDigest.isEqual(this.account,handle);}finally{Arrays.fill(handle,(byte)0);}
                 if(!approved)throw new Denied(403);check(deadline);return session(this.sessions.rotate(session,true));
             }
             if(result instanceof WebAuthnAuthenticationResult.ReconciliationRequired||result instanceof WebAuthnAuthenticationResult.Indeterminate)return unavailableAndClose();
@@ -199,7 +201,11 @@ public final class ServletPasskeyActionsRecipe extends HttpServlet {
         if(result instanceof ServletWebAuthnBodyResult.Read read){byte[] body=read.getBodyWithPersonalData();if(body.length==0)throw new Denied(400);return body;}
         if(result instanceof ServletWebAuthnBodyResult.Rejected)throw new Denied(400);throw new Denied(503);
     }
-    private @Nullable Session find(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers){String raw=optional(headers,"cookie");if(raw==null)return null;String id=null;Set<String> names=new HashSet<>();if(raw.length()>4096)throw new Denied(400);for(String part:raw.split(";",-1)){String value=part.strip();int equals=value.indexOf('=');if(equals<1||names.size()>=16)throw new Denied(400);String name=value.substring(0,equals),text=value.substring(equals+1);if(!name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}")||!names.add(name)||text.length()>512||text.chars().anyMatch(ch->ch<33||ch>126||ch=='"'||ch==','||ch=='\\'))throw new Denied(400);if(name.equals(COOKIE))id=text;}return id==null?null:this.sessions.find(id).orElse(null);}
+    private @Nullable Session find(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers){String id=cookie(headers);return id==null?null:this.sessions.find(id).orElse(null);}
+    // Other applications on this host choose the remaining cookies, such as the JSON in Google's g_state. They carry
+    // no authority here, so check only this application's cookie. Remove only the separator's spaces and tabs: trimming
+    // other characters could turn another cookie into this one.
+    private static @Nullable String cookie(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers){String raw=optional(headers,"cookie");if(raw==null)return null;String id=null;for(String pair:raw.split(";[ \t]*",-1)){if(!pair.startsWith(COOKIE+'='))continue;String text=pair.substring(COOKIE.length()+1);if(id!=null||text.length()>512||text.chars().anyMatch(ch->ch<33||ch>126||ch=='"'||ch==','||ch=='\\'))throw new Denied(400);id=text;}return id;}
     private static @NonNull String ceremony(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers){String value=one(headers,"x-ceremony-id");if(!value.matches("[A-Za-z0-9_-]{43}"))throw new Denied(400);return value;}
     private static byte @NonNull [] target(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers){String value=one(headers,"x-credential-id");if(value.isEmpty()||value.length()>1364||!value.matches("[A-Za-z0-9_-]+"))throw new Denied(400);try{byte[] bytes=Base64.getUrlDecoder().decode(value);if(bytes.length<1||bytes.length>1023||!encode(bytes).equals(value))throw new Denied(400);return bytes;}catch(IllegalArgumentException malformed){throw new Denied(400);}}
     private static @NonNull String encode(byte @NonNull [] bytes){return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
@@ -208,7 +214,7 @@ public final class ServletPasskeyActionsRecipe extends HttpServlet {
     static long grantDeadline(long sessionDeadline,long now){return now+Math.min(Math.max(0L,sessionDeadline-now),Duration.ofSeconds(60).toNanos());}
     private static @NonNull Duration remaining(long deadline){check(deadline);return Duration.ofNanos(deadline-System.nanoTime());}
     private static void check(long deadline){if(System.nanoTime()-deadline>=0||Thread.currentThread().isInterrupted())throw new Denied(503);}
-    private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers(@NonNull HttpServletRequest request){Map<String,List<String>> result=new LinkedHashMap<>();Enumeration<String> names=request.getHeaderNames();int count=0,bytes=0;while(names!=null&&names.hasMoreElements()){String name=names.nextElement().toLowerCase(Locale.ROOT);Enumeration<String> values=request.getHeaders(name);List<String> selected=new ArrayList<>();while(values!=null&&values.hasMoreElements()){String value=values.nextElement();if(++count>48||(bytes+=name.length()+value.length())>16_384)throw new Denied(400);selected.add(value);}result.computeIfAbsent(name,n->new ArrayList<>()).addAll(selected);}return result;}
+    private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers(@NonNull HttpServletRequest request){Map<String,List<String>> result=new LinkedHashMap<>();Enumeration<String> names=request.getHeaderNames();int count=0,bytes=0,cookies=0;while(names!=null&&names.hasMoreElements()){String name=names.nextElement().toLowerCase(Locale.ROOT);Enumeration<String> values=request.getHeaders(name);List<String> selected=new ArrayList<>();while(values!=null&&values.hasMoreElements()){String value=values.nextElement();if(name.equals("cookie"))cookies+=value.length();else bytes+=name.length()+value.length();if(++count>48||bytes>16_384||cookies>COOKIE_LIMIT)throw new Denied(400);selected.add(value);}result.computeIfAbsent(name,n->new ArrayList<>()).addAll(selected);}return result;}
     private static @Nullable String optional(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull String name){List<String> values=headers.get(name);if(values==null)return null;if(values.size()!=1)throw new Denied(400);return values.get(0);}
     private static @NonNull String one(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull String name){String value=optional(headers,name);if(value==null)throw new Denied(400);return value;}
     private static @NonNull Output text(int status,@NonNull String text){return json(status,JsonObject.builder().put("message",text).build());}

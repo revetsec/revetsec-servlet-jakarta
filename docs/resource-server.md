@@ -42,7 +42,8 @@ Other confidential-authentication examples remain in their own cookbook sources.
 
 The JWT factory uses actual `JwtAccessTokenValidator`: strict RFC 9068 `at+jwt`,
 RS256, exact issuer, configured audience, required standard claims and explicit
-`tenant`/`scope`, zero skew and an 8192-character compact-token bound. Trusted
+`tenant`/`scope`, the library's default 60-second clock skew and an 8192-character
+compact-token bound. Trusted
 remote keys have one-second/64-KiB/eight-key limits and no expired-key staleness.
 HTTP no-store/no-cache on JWKS still follows the core's bounded minimum lifetime;
 it is not a promise of a new key request on every validation.
@@ -58,12 +59,13 @@ are accepted. Checked endpoint rejection and unavailable/malformed service
 responses are infrastructure failures, not an invalid-caller-token verdict.
 
 Both profiles additionally require a singleton exact resource audience, live
-expiry, bounded subject/client ID and a strictly typed bounded tenant claim.
+expiry, bounded subject/client ID and a strictly typed bounded tenant claim. The
+host's own expiry checks allow the same 60 seconds as the validators.
 `accounts:read` permits the GET route; `accounts:proxy` permits the proxy-read
 route. Missing/malformed bearer fields produce 401/400 challenges; invalid
 credentials produce 401, insufficient scope produces 403, and infrastructure
-produces private 503 without a fabricated `invalid_token` challenge. Sender-bound
-credentials need their separate proof integration; this bearer recipe adds none.
+produces private 503 without a fabricated `invalid_token` challenge. This recipe
+refuses key-bound tokens; [DPoP-bound tokens](#dpop-bound-tokens) need their own check.
 
 `Accounts.lookup` performs current read-only issuer + subject + client mapping.
 It returns an eligible local account with a positive generation. `Accounts.authorize`
@@ -119,6 +121,54 @@ RPC, user-token exchange or side-effect reconciliation. A mutation would need a
 separate factual known/unknown-outcome design before adding it; a final refusal
 cannot conceal a completed business change.
 
+## DPoP-bound tokens
+
+The bearer recipe refuses every access token that is bound to a key. An API whose clients use DPoP checks the token and
+its proof with `ServletDpop` instead of `ServletBearer`. Build the validator once, at startup:
+
+```java
+// Share these thread-safe validators across requests.
+var accessTokens = JwtAccessTokenValidator.withIssuer("https://login.example.com")
+        .expectedAudiences(Set.of("https://api.example.com")).build();
+var dpop = DpopAccessTokenValidator.withAccessTokenValidator(accessTokens)
+        .publicBaseUri(URI.create("https://api.example.com")) // what clients call, from your configuration
+        .replayCache(replayCache)                             // shared by every node that serves this API
+        .build();
+```
+
+Then check each request. This API accepts DPoP only: it has no bearer validator, and answers any request without a DPoP
+credential with a 401 and a DPoP challenge.
+
+```java
+DpopAccessTokenResult result = ServletDpop.accessTokenResultFor(dpop, request);
+if (result instanceof DpopAccessTokenResult.Succeeded success) {
+    VerifiedAccessToken token = success.getAccessToken();
+    // Check the scopes, the tenant and the object, then serve the request.
+    return;
+}
+if (result instanceof DpopAccessTokenResult.RejectedEndpoint) {
+    response.setStatus(503); // the provider refused your introspection client, not the caller
+    return;
+}
+var challenge = DpopChallenge.withAlgorithms(dpop.getAllowedAlgorithms());
+int status = 401; // NotPresented: the request has no DPoP credential
+if (result instanceof DpopAccessTokenResult.Rejected rejected) {
+    challenge.error(rejected.getError());
+    status = rejected.getError().getStatusCode();
+}
+response.setStatus(status);
+response.setHeader("WWW-Authenticate", challenge.build().getHeaderValue());
+```
+
+The check throws an exception when signing keys, introspection or the replay cache are unavailable. Answer 503 and never
+accept the request. Everything after the token check stays the same as in the bearer recipe: current account policy, tenant and
+object checks, and expiry. Put a DPoP challenge with `DpopError.INSUFFICIENT_SCOPE` on a 403 for a missing scope.
+
+Call `ServletDpop` once for each request, because a second call sees a replay, and before any forward, which changes the
+request URI. If a proxy removes a path prefix, add it to `publicBaseUri`, unless clients call the prefix itself, such as a
+public `/mcp` that arrives as `/`. The [guide](https://www.revetsec.com/docs/protect-an-api#accept-dpop-bound-tokens) explains that case and
+covers replay storage for several nodes, proxies, CORS and what DPoP does not protect.
+
 ## Work, carrier and serving limits
 
 All expensive validation, admission, account, data, acquisition and backend work
@@ -148,28 +198,29 @@ fields, request bodies, protected data or exception messages.
 
 ## Qualification and boundaries
 
-Run against the reviewed Tomcat 11.0.27 archive, matching core/adapter artifacts
+Run against the reviewed Tomcat 11.0.30 archive, matching core/adapter artifacts
 and a fresh evidence directory:
 
 ```sh
 python3 verification/resource-server-container/calibrate.py \
-  --tomcat-archive /private/tmp/apache-tomcat-11.0.27.tar.gz \
-  --core-jar ../revetsec/target/revetsec-1.0.0.jar \
+  --tomcat-archive /private/tmp/apache-tomcat-11.0.30.tar.gz \
+  --core-jar ../revetsec/target/revetsec-1.2.0.jar \
   --core-sha256 '<exact selected core SHA256>' \
-  --adapter-jar target/revetsec-servlet-jakarta-1.0.0.jar \
+  --adapter-jar target/revetsec-servlet-jakarta-1.2.0.jar \
   --adapter-sha256 '<exact selected adapter SHA256>' \
   --java-home "$JAVA_HOME" \
   --output /private/tmp/revetsec-s2-jakarta-evidence
 ```
 
 `--annotations-repository` selects pinned JSpecify 1.0.1, JSR305 3.0.2 and Error
-Prone annotations 2.50.0. The runner rejects hash mismatches before creating a
+Prone annotations 2.54.0. The runner rejects hash mismatches before creating a
 container, compiles Java 17 with warnings fatal, audits explicit nullability and
 checks actual core/ServletBearer JAR origins. Exact sources/runtime/artifacts,
 redacted request fingerprints and owned process/instance cleanup appear in receipts.
 The four private host defects remove tenant/object binding, final current-policy
-check, exact expiry or exact rejected-instance invalidation. Only the expected
-named live assertion after a green control counts; setup/timeout failures do not.
+check, exact expiry (including the clock skew) or exact rejected-instance
+invalidation. Only the expected named live assertion after a green control
+counts; setup/timeout failures do not.
 
 An expiry regression check advances time past the credential expiry during
 account lookup; the handler checks expiry again and starts no data read.

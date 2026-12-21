@@ -52,6 +52,10 @@ public final class ServletSamlSpRecipe extends HttpServlet {
     public static final @NonNull String SESSION_COOKIE="__Host-saml-session",PENDING_COOKIE="__Host-saml-pending",LOGOUT_COOKIE="__Host-saml-logout";
     private static final int MAXIMUM_SESSIONS=128,MAXIMUM_ATTEMPTS=128,PER_CONNECTION_PENDING=32;
     private static final long MAXIMUM_BYTES=262_144,SESSION_NANOS=Duration.ofMinutes(30).toNanos(),PENDING_NANOS=Duration.ofMinutes(5).toNanos();
+    /** A browser sends every cookie for the host in one field, so it has its own budget apart from the other headers. */
+    private static final int COOKIE_LIMIT=16_384;
+    /** The library's default allowance for clock differences between hosts. The provider and the checks here both use it. */
+    private static final Duration CLOCK_SKEW=Duration.ofMinutes(3);
     private static final @NonNull String AUTH_CONTEXT="recipe.saml.login.v1",LOGOUT_CONTEXT="recipe.saml.logout.v1";
     /** Trusted startup connection; request data cannot supply endpoints, keys or connection IDs. */
     public record Connection(@NonNull String id,@NonNull String entity,@NonNull URI redirectSso,@NonNull URI postSso,
@@ -119,7 +123,7 @@ public final class ServletSamlSpRecipe extends HttpServlet {
             @NonNull SamlReplayCache replay,@NonNull Clock clock,@NonNull String logoutPrefix){
         return SamlServiceProvider.withEntityId(config.entity()).assertionConsumerServiceUrl(config.origin().resolve("/saml/acs"))
                 .singleLogoutServiceUrl(config.origin().resolve(logoutPrefix+"redirect")).postSingleLogoutServiceUrl(config.origin().resolve(logoutPrefix+"post"))
-                .signingPrivateKey(signingKey).decryptionCredentials(decryptionKeys).clock(clock).clockSkew(Duration.ZERO)
+                .signingPrivateKey(signingKey).decryptionCredentials(decryptionKeys).clock(clock).clockSkew(CLOCK_SKEW)
                 .maximumResponseAge(Duration.ofMinutes(5)).pendingAuthenticationLifetime(Duration.ofMinutes(5)).replayBudget(Duration.ofSeconds(1)).replayCache(replay).build();
     }
     ServletSamlSpRecipe(@NonNull Configuration config,@NonNull SamlServiceProvider sp,@NonNull Map<@NonNull String,@NonNull SamlServiceProvider> logoutReceivers,
@@ -142,6 +146,9 @@ public final class ServletSamlSpRecipe extends HttpServlet {
                 if(!request.getMethod().equals("POST"))throw new Denied(405);
                 SamlPostBindingMessage message=post(request,false);String value=cookie(headers,PENDING_COOKIE);Attempt attempt=attempt(value,false);Session old=session(headers,true);
                 if(!callbackOrigin(headers,origin(this.connections.get(attempt.connection).postSso())))throw new Denied(403);
+                // A late response to a replaced attempt arrives with the newer attempt's cookie. Refuse it here, or it would
+                // use up the newer attempt. This only selects the flow; the provider still checks the saved request.
+                if(!message.getRelayState().equals(Optional.ofNullable(attempt.flow)))throw new Denied(400);
                 if(!this.work.tryAcquire())throw new Denied(503);
                 try{
                     claim(attempt,old);clear=PENDING_COOKIE;budget.check();
@@ -156,7 +163,7 @@ public final class ServletSamlSpRecipe extends HttpServlet {
                     checkedAuthentication(authentication,budget);live(attempt,old,budget);if(found.isEmpty())throw new Denied(403);Account account=found.orElseThrow();
                     if(!this.accounts.authorize(account,account.tenant(),account.id(),budget.remaining()))throw new Denied(403);
                     checkedAuthentication(authentication,budget);live(attempt,old,budget);
-                    Instant now=this.clock.instant();Instant end=now.plusSeconds(1800);if(reference.getSessionNotOnOrAfter().isPresent()&&reference.getSessionNotOnOrAfter().orElseThrow().isBefore(end))end=reference.getSessionNotOnOrAfter().orElseThrow();
+                    Instant now=this.clock.instant();Instant end=now.plusSeconds(1800);if(reference.getSessionNotOnOrAfter().isPresent()&&reference.getSessionNotOnOrAfter().orElseThrow().plus(CLOCK_SKEW).isBefore(end))end=reference.getSessionNotOnOrAfter().orElseThrow().plus(CLOCK_SKEW);
                     Session replacement=new Session(token(),token(),account,reference,encoded.length(),now,end,this.nanoTime.getAsLong()+Math.min(SESSION_NANOS,Duration.between(now,end).toNanos()));
                     synchronized(this.sessions){
                         live(attempt,old,budget);checkedAuthentication(authentication,budget);long released=attempt.charge+old.charge();
@@ -235,15 +242,22 @@ public final class ServletSamlSpRecipe extends HttpServlet {
             }else{
                 String[] parts=path.split("/",-1);if(parts.length!=4||!parts[1].equals("login")||!this.idps.containsKey(parts[2]))throw new Denied(404);connection=parts[2];post=parts[3].equals("post");if(!post&&!parts[3].equals("redirect"))throw new Denied(404);
             }
-            if(!this.work.tryAcquire())throw new Denied(503);Attempt attempt=null;
+            if(!this.work.tryAcquire())throw new Denied(503);Attempt attempt=null,replaced=null;
             try{
                 if(!this.admission.allow(request.getRemoteAddr(),budget.remaining()))throw new Denied(429);budget.check();
-                synchronized(this.sessions){cleanup();if(!logout&&(!current(selected)||selected.account!=null||selected.pendingId!=null))throw new Denied(409);
+                synchronized(this.sessions){cleanup();if(!logout){
+                        if(!current(selected)||selected.account!=null)throw new Denied(409);
+                        // The user may have pressed Back at the IdP. Only a response that is already being processed blocks a new login.
+                        Attempt earlier=selected.pendingId==null?null:this.attempts.get(selected.pendingId);
+                        if(earlier!=null){if(earlier.claimed)throw new Denied(409);discard(earlier);replaced=earlier;}
+                    }
                     Attempt prepared=new Attempt(token(),BrowserBinding.fresh(),connection,selected,logout,post,this.clock.instant(),this.nanoTime.getAsLong()+PENDING_NANOS);
                     if(this.attempts.size()>=MAXIMUM_ATTEMPTS||this.attempts.values().stream().filter(value->value.connection.equals(connection)).count()>=PER_CONNECTION_PENDING||prepared.charge+43>MAXIMUM_BYTES-this.bytes||this.attempts.containsKey(prepared.id))throw new Denied(503);
                     budget.check();if(!logout){selected.pendingId=prepared.id;this.bytes+=43;}this.attempts.put(prepared.id,prepared);this.bytes+=prepared.charge;attempt=prepared;
                 }
-                URI redirect=null;SamlPostForm form=null;SamlPendingSaveResult saved;
+                // Free the replaced login's place in the shared pending store. Nothing depends on the outcome: the record also expires.
+                if(replaced!=null&&replaced.flow!=null)try{this.pending.consume(replaced.binding.toSecretString(),replaced.flow,budget.remaining());}catch(RuntimeException ignored){/* The new login does not need this removal. */}
+                URI redirect=null;SamlPostForm form=null;SamlPendingSaveResult saved;String flow=null;
                 if(logout){
                     if(post){SamlLogoutPostResult result=this.sp.beginPostLogoutResult(this.idps.get(connection),Objects.requireNonNull(selected.reference));if(!(result instanceof SamlLogoutPostResult.Prepared prepared))throw new Denied(503);form=prepared.getPostForm();saved=prepared.getPendingLogout().saveToResult(this.pending,this.sealer,LOGOUT_CONTEXT,attempt.binding,budget.remaining());}
                     else{SamlLogoutRedirectResult result=this.sp.beginLogoutResult(this.idps.get(connection),Objects.requireNonNull(selected.reference));if(!(result instanceof SamlLogoutRedirectResult.Prepared prepared))throw new Denied(503);redirect=prepared.getRedirectUri();saved=prepared.getPendingLogout().saveToResult(this.pending,this.sealer,LOGOUT_CONTEXT,attempt.binding,budget.remaining());}
@@ -253,10 +267,10 @@ public final class ServletSamlSpRecipe extends HttpServlet {
                     PendingSamlAuthentication pending;
                     if(result instanceof SamlAuthenticationRequestResult.Prepared prepared){redirect=prepared.getRedirectUri();pending=prepared.getPendingAuthentication();}
                     else if(result instanceof SamlAuthenticationRequestResult.PostPrepared prepared){form=prepared.getPostForm();pending=prepared.getPendingAuthentication();}else throw new Denied(503);
-                    saved=pending.saveToResult(this.pending,this.sealer,AUTH_CONTEXT,attempt.binding,budget.remaining());
+                    flow=pending.getRelayStateHandle();saved=pending.saveToResult(this.pending,this.sealer,AUTH_CONTEXT,attempt.binding,budget.remaining());
                 }
                 if(saved!=SamlPendingSaveResult.SAVED)throw new Denied(503);budget.check();
-                synchronized(this.sessions){if(this.attempts.get(attempt.id)!=attempt||!attempt.live(this.clock.instant(),this.nanoTime.getAsLong())||!logout&&!current(selected))throw new Denied(401);budget.check();attempt.ready=true;}
+                synchronized(this.sessions){if(this.attempts.get(attempt.id)!=attempt||!attempt.live(this.clock.instant(),this.nanoTime.getAsLong())||!logout&&!current(selected))throw new Denied(401);budget.check();attempt.flow=flow;attempt.ready=true;}
                 response.addHeader("Set-Cookie",pendingCookie(logout?LOGOUT_COOKIE:PENDING_COOKIE,attempt.id+'.'+attempt.binding.toSecretString(),300));
                 if(form!=null){writeForm(response,form);return;}
                 send(response,request,303,JsonObject.builder().put("continue",true).build(),List.of(),Objects.requireNonNull(redirect));return;
@@ -264,7 +278,12 @@ public final class ServletSamlSpRecipe extends HttpServlet {
         }catch(Denied denial){send(response,request,denial.status,JsonObject.builder().put("error",locallyEnded?"Local session ended; provider outcome unavailable":"Request denied").build(),clear==null?List.of():List.of(pendingCookie(clear,"",0)),null);}
         catch(Exception unavailable){send(response,request,503,JsonObject.builder().put("error",locallyEnded?"Local session ended; provider outcome unavailable":"Temporarily unavailable").build(),clear==null?List.of():List.of(pendingCookie(clear,"",0)),null);}
     }
-    private void checkedAuthentication(@NonNull SamlAuthentication authentication,@NonNull Budget budget){budget.check();Instant now=this.clock.instant();if(now.isBefore(authentication.getAuthnInstant())||now.isAfter(authentication.getAuthnInstant().plusSeconds(300))||!now.isBefore(authentication.getAssertionExpiresAt())||authentication.getSessionNotOnOrAfter().isPresent()&&!now.isBefore(authentication.getSessionNotOnOrAfter().orElseThrow()))throw new Denied(401);}
+    /** The assertion expiry is the library's final acceptance time, which already includes the clock allowance. */
+    private void checkedAuthentication(@NonNull SamlAuthentication authentication,@NonNull Budget budget){
+        budget.check();Instant now=this.clock.instant();
+        if(now.plus(CLOCK_SKEW).isBefore(authentication.getAuthnInstant())||now.minus(CLOCK_SKEW).isAfter(authentication.getAuthnInstant().plusSeconds(300))||!now.isBefore(authentication.getAssertionExpiresAt())
+                ||authentication.getSessionNotOnOrAfter().isPresent()&&!now.minus(CLOCK_SKEW).isBefore(authentication.getSessionNotOnOrAfter().orElseThrow()))throw new Denied(401);
+    }
     private void live(@NonNull Attempt attempt,@NonNull Session old,@NonNull Budget budget){budget.check();synchronized(this.sessions){if(this.attempts.get(attempt.id)!=attempt||!attempt.live(this.clock.instant(),this.nanoTime.getAsLong())||!current(old))throw new Denied(401);}}
     private @NonNull Attempt attempt(@Nullable String value,boolean logout){
         if(value==null||!value.matches("[A-Za-z0-9_-]{43}\\.[A-Za-z0-9_-]{43}"))throw new Denied(401);
@@ -289,7 +308,7 @@ public final class ServletSamlSpRecipe extends HttpServlet {
         boolean live(@NonNull Instant now,long nanos){return !now.isBefore(this.created)&&now.isBefore(this.end)&&this.expires-nanos>0;}
     }
     private static final class Attempt{
-        final @NonNull String id,connection;final @NonNull BrowserBinding binding;final @NonNull Session old;final boolean logout,post;final @NonNull Instant created;final long expires,charge;boolean ready,claimed;
+        final @NonNull String id,connection;final @NonNull BrowserBinding binding;final @NonNull Session old;final boolean logout,post;final @NonNull Instant created;final long expires,charge;@Nullable String flow;boolean ready,claimed;
         Attempt(@NonNull String id,@NonNull BrowserBinding binding,@NonNull String connection,@NonNull Session old,boolean logout,boolean post,@NonNull Instant created,long expires){this.id=id;this.binding=binding;this.connection=connection;this.old=old;this.logout=logout;this.post=post;this.created=created;this.expires=expires;this.charge=86+connection.length()+old.charge()+43;}
         boolean live(@NonNull Instant now,long nanos){return !now.isBefore(this.created)&&now.isBefore(this.created.plusSeconds(300))&&this.expires-nanos>0;}
     }
@@ -330,11 +349,15 @@ public final class ServletSamlSpRecipe extends HttpServlet {
     private static boolean callbackOrigin(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull String provider){List<String> values=headers.getOrDefault("origin",List.of());return values.equals(List.of(provider))||values.equals(List.of("null"));}
     private static void endpoint(@NonNull URI uri){Objects.requireNonNull(uri);if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getRawUserInfo()!=null||uri.getRawQuery()!=null||uri.getRawFragment()!=null||uri.getPort()==0||uri.getPort()>65535)throw new IllegalArgumentException("Fixed HTTPS endpoint required");}
     private static @NonNull String origin(@NonNull URI uri){return uri.getScheme()+"://"+uri.getRawAuthority();}
-    private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers(@NonNull HttpServletRequest request){Enumeration<String> names=request.getHeaderNames();if(names==null)throw new Denied(400);Map<String,List<String>> result=new LinkedHashMap<>();int count=0,occurrences=0;long bytes=0;while(names.hasMoreElements()){if(++count>32)throw new Denied(400);String name=names.nextElement();if(name==null||!name.matches("[A-Za-z0-9-]{1,64}"))throw new Denied(400);Enumeration<String> values=request.getHeaders(name);if(values==null)throw new Denied(400);List<String> copy=new ArrayList<>();while(values.hasMoreElements()){if(++occurrences>32)throw new Denied(400);String value=values.nextElement();if(value==null||value.length()>4096||!ascii(value))throw new Denied(400);bytes+=name.length()+value.length();if(bytes>8192)throw new Denied(400);copy.add(value);}if(copy.isEmpty()||result.putIfAbsent(name.toLowerCase(Locale.ROOT),List.copyOf(copy))!=null)throw new Denied(400);}return Map.copyOf(result);}
+    private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers(@NonNull HttpServletRequest request){Enumeration<String> names=request.getHeaderNames();if(names==null)throw new Denied(400);Map<String,List<String>> result=new LinkedHashMap<>();int count=0,occurrences=0;long bytes=0,cookies=0;while(names.hasMoreElements()){if(++count>32)throw new Denied(400);String name=names.nextElement();if(name==null||!name.matches("[A-Za-z0-9-]{1,64}"))throw new Denied(400);Enumeration<String> values=request.getHeaders(name);if(values==null)throw new Denied(400);List<String> copy=new ArrayList<>();boolean cookie=name.equalsIgnoreCase("cookie");while(values.hasMoreElements()){if(++occurrences>32)throw new Denied(400);String value=values.nextElement();if(value==null||value.length()>(cookie?COOKIE_LIMIT:4096)||!(cookie?cookieText(value):ascii(value)))throw new Denied(400);if(cookie)cookies+=value.length();else bytes+=name.length()+value.length();if(bytes>8192||cookies>COOKIE_LIMIT)throw new Denied(400);copy.add(value);}if(copy.isEmpty()||result.putIfAbsent(name.toLowerCase(Locale.ROOT),List.copyOf(copy))!=null)throw new Denied(400);}return Map.copyOf(result);}
     private static @NonNull String one(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> values,@NonNull String name){List<String> found=values.getOrDefault(name,List.of());if(found.size()!=1)throw new Denied(400);return found.get(0);}
-    private static @Nullable String cookie(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull String name){String found=null;for(String line:headers.getOrDefault("cookie",List.of()))for(String raw:line.split(";",-1)){String pair=raw.stripLeading();int split=pair.indexOf('=');if(split<1)throw new Denied(400);if(pair.substring(0,split).equals(name)){String value=pair.substring(split+1);if(found!=null||value.length()>256||!value.matches("[A-Za-z0-9_.-]*"))throw new Denied(400);found=value;}}return found;}
+    // Other applications on this host choose the remaining cookies, such as the JSON in Google's g_state. They carry
+    // no authority here, so check only the named one. Remove only the separator's spaces and tabs: trimming other
+    // characters could turn another cookie into this one.
+    private static @Nullable String cookie(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull String name){String found=null;for(String line:headers.getOrDefault("cookie",List.of()))for(String pair:line.split(";[ \t]*",-1)){if(pair.startsWith(name+'=')){String value=pair.substring(name.length()+1);if(found!=null||value.length()>256||!value.matches("[A-Za-z0-9_.-]*"))throw new Denied(400);found=value;}}return found;}
     private static void writeForm(@NonNull HttpServletResponse response,@NonNull SamlPostForm form)throws IOException{response.setHeader("Content-Security-Policy","default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action "+origin(form.getAction()));ServletSaml.writePostForm(response,form,null);}
     private static boolean ascii(@NonNull String value){return value.chars().allMatch(c->c>=0x20&&c<=0x7e);}
+    private static boolean cookieText(@NonNull String value){return value.chars().allMatch(c->c=='\t'||c>=0x20&&c!=0x7f);}
     private static boolean same(@NonNull String expected,@NonNull String actual){return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),actual.getBytes(StandardCharsets.US_ASCII));}
     private @NonNull String token(){byte[] bytes=new byte[32];this.random.nextBytes(bytes);return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
     private static @NonNull String pendingCookie(@NonNull String name,@NonNull String value,int age){return name+'='+value+"; Path=/; Secure; HttpOnly; SameSite=None; Max-Age="+age;}

@@ -296,30 +296,43 @@ class WorkflowTests(unittest.TestCase):
                     clear_core = "python3 adapter/scripts/ci-clear-pinned-core.py"
                     self.assertNotIn("rm -rf ~/.m2/repository/com/revetsec", job)
                     self.assertEqual(2, job.count(clear_core))
+                    self.assertNotIn("cache: maven", job)
+                    self.assertNotIn("cache-dependency-path:", job)
                     if name == "static-analysis":
                         cache_step = job.index("name: Cache Maven dependencies for static analysis")
-                        self.assertLess(job.index("cache-jdk: true"), cache_step)
-                        self.assertLess(cache_step, job.index(clear_core))
-                        self.assertNotIn("cache: maven", job)
-                        self.assertIn("uses: actions/cache@", job)
-                        self.assertIn("path: ~/.m2/repository", job)
-                        prefix = "maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-"
-                        self.assertIn("key: " + prefix + "${{ hashFiles('adapter/pom.xml', 'core/pom.xml', "
-                                      "'adapter/.mvn/**', 'core/.mvn/**') }}", job)
-                        self.assertIn("restore-keys: |\n            " + prefix, job)
                     else:
-                        self.assertLess(job.index("cache: maven"), job.index(clear_core))
-                    if name == "test":
-                        self.assertIn("cache-dependency-path: |\n"
-                                      "            adapter/pom.xml\n            core/pom.xml", job)
-                    else:
-                        self.assertNotIn("cache-dependency-path:", job)
+                        group = "container" if name.endswith("-container") else "adapter"
+                        marker = "&" if name in ("test", "scim-container") else "*"
+                        cache_step = job.index(f"- {marker}{group}-dependencies")
+                        self.assertLess(job.index("maven-path"), cache_step)
+                    self.assertLess(job.index("cache-jdk: true"), cache_step)
+                    self.assertLess(cache_step, job.index(clear_core))
                     self.assertLess(job.index(clear_core), job.index("-f core/pom.xml"))
                     self.assertLess(job.index("-f core/pom.xml"), job.index("-f adapter/pom.xml"))
                     self.assertLess(job.rindex("-f adapter/pom.xml"), job.rindex(clear_core))
                     final_step = "Clear locally installed core before saving the Maven cache"
                     self.assertEqual(final_step, re.findall(r"(?m)^      - name: (.+)$", job)[-1])
                     self.assertIn(f"      - name: {final_step}\n        run: {clear_core}", job)
+
+    def test_maven_caches_include_both_checkouts_and_restore_by_build_type(self):
+        jobs = self.jobs()
+        prefixes = {
+            "test": "ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-",
+            "scim-container": "ci-maven-${{ runner.os }}-${{ runner.arch }}-container-",
+            "static-analysis": "maven-${{ runner.os }}-${{ runner.arch }}-jdk21-${{ github.job }}-",
+        }
+        for name, prefix in prefixes.items():
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertRegex(job, r"(?m)^        uses: actions/cache@[0-9a-f]{40} #")
+                self.assertIn("key: " + prefix + "${{ hashFiles('adapter/pom.xml', 'core/pom.xml', "
+                              "'adapter/.mvn/**', 'core/.mvn/**') }}", job)
+                self.assertIn("restore-keys: |\n            " + prefix + "\n", job)
+                if name == "static-analysis":
+                    self.assertIn("path: ~/.m2/repository", job)
+                else:
+                    self.assertIn("path: ${{ steps.maven.outputs.repository }}", job)
+                    self.assertIn("setup-java-${{ runner.os }}-x64-maven-", job)
 
     def test_core_is_installed_without_tests_and_only_the_javadoc_gate_builds_its_javadoc(self):
         build_jobs = {name: job for name, job in self.jobs().items() if "-f core/pom.xml" in job}
@@ -360,12 +373,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("jdk: ['17', '21', '25', '27']", self.jobs()["test"])
 
     def test_reviewed_tomcat_runtime_uses_the_stable_apache_archive(self):
-        expected_url = ("https://archive.apache.org/dist/tomcat/tomcat-11/v11.0.27/bin/"
-                        "apache-tomcat-11.0.27.tar.gz")
+        expected_url = ("https://archive.apache.org/dist/tomcat/tomcat-11/v11.0.30/bin/"
+                        "apache-tomcat-11.0.30.tar.gz")
         for name in ("m12-container", "scim-container", "saml-container"):
             runtime = json.loads((SCRIPT_DIRECTORY.parent / "verification" / name / "runtime.json").read_text())
             with self.subTest(name=name):
-                self.assertEqual("11.0.27", runtime["version"])
+                self.assertEqual("11.0.30", runtime["version"])
                 self.assertEqual(expected_url, runtime["url"])
                 self.assertRegex(runtime["archiveSha512"], r"^[0-9a-f]{128}$")
 

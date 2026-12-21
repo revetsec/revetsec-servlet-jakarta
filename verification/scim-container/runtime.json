@@ -1,8 +1,8 @@
 {
-  "version": "11.0.27",
-  "archiveSha512": "a617896307cada4884b24f80c4e977ddad8b3e0f88ce0e2a6eea29d5f332498e276ae5976c227a9c8daecf05c7c90def684a3766dd5a81f47a56d8b1adf43dc3",
-  "url": "https://archive.apache.org/dist/tomcat/tomcat-11/v11.0.27/bin/apache-tomcat-11.0.27.tar.gz",
-  "checkedOn": "2026-11-13",
+  "version": "11.0.30",
+  "archiveSha512": "52d494ecbae8359a086cca3cf5c378ca1fbecd226d1faa15df9d6c43947edbdaf392e56526ab14806628f97b014063f3849f11de6df61727c1a359eb5f2feec3",
+  "url": "https://archive.apache.org/dist/tomcat/tomcat-11/v11.0.30/bin/apache-tomcat-11.0.30.tar.gz",
+  "checkedOn": "2026-12-21",
   "license": "Apache-2.0",
   "releaseSource": "https://tomcat.apache.org/download-11.cgi",
   "advisorySource": "https://tomcat.apache.org/security-11.html",

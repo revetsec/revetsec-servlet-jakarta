@@ -64,7 +64,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletResourceServerRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe, fixture/"ResourceServerServlet.java", fixture/"ResourceServerFixture.java"]
     auditor = repo/"verification/nullability/NullabilityAudit.java"
     for item in [args.tomcat_archive, args.core_jar, args.adapter_jar, *annotations, *sources, auditor, pins_path]:
@@ -265,6 +265,8 @@ def main():
                             expected=403 if mutation in ["wrong-scope","wrong-tenant","unmapped","wrong-client"] else 401
                             check(profile+"-profile-"+mutation,reply[0]==expected and private_error(reply,compact) and state()["data_reads"]==before["data_reads"] and state()["backend_calls"]==before["backend_calls"],reply[0])
                             if mutation=="wrong-scope":check(profile+"-insufficient-scope-challenge",any('error="insufficient_scope"' in value for value in header(reply,"www-authenticate")))
+                        for allowed in ["host-clock-behind","host-clock-ahead"]:
+                            reply=api(profile,mint(profile,allowed));check(profile+"-allowed-clock-difference-"+allowed,reply[0]==200,reply[0])
                         read_only=mint(profile,"read-only");before=state();refused=api(profile,read_only,proxy=True)
                         check(profile+"-proxy-scope-before-acquisition",refused[0]==403 and state()["acquisition_calls"]==before["acquisition_calls"] and state()["backend_calls"]==before["backend_calls"])
                     check("jwt-identity-token-profile-refused",api("jwt",mint("jwt","identity-type"))[0]==401)
@@ -334,6 +336,8 @@ def main():
                             completed=[future.result(timeout=5) for future in pending]
                         check(profile+"-work-permits-returned",all(reply[0]==200 for reply in completed) and api(profile,compact)[0]==200)
                     for profile in ["jwt","opaque"]:
+                        compact=mint(profile);control("lookup-nearly-expire");reply=api(profile,compact)
+                        check(profile+"-within-allowance-after-account-reads-data",reply[0]==200,reply[0])
                         compact=mint(profile);before=state();control("lookup-expire");refused=api(profile,compact)
                         check(profile+"-expiry-after-account-prevents-data-read",refused[0]==401 and state()["data_reads"]==before["data_reads"] and state()["backend_calls"]==before["backend_calls"],{"status":refused[0],"data_reads_before":before["data_reads"],"data_reads_after":state()["data_reads"],"backend_calls_before":before["backend_calls"],"backend_calls_after":state()["backend_calls"]})
                     compact=mint();control("acquisition-unavailable");compact=mint();before=state();refused=api("jwt",compact,proxy=True)

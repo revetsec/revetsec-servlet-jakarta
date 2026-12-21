@@ -29,7 +29,7 @@ class ArtifactSelectionTests(unittest.TestCase):
             with self.subTest(supplied=supplied),tempfile.TemporaryDirectory(prefix="provider-runner-test-") as directory:
                 root=Path(directory);core=root/"core.jar";core.write_bytes(b"private invalid artifact")
                 archive=root/"runtime.tar.gz";archive.write_bytes(b"private invalid runtime")
-                for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]:
+                for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]:
                     jar=root/name;jar.parent.mkdir(parents=True);jar.write_bytes(b"private placeholder")
                 result=self.invoke(root,core,archive,supplied)
                 self.assertEqual(2,result.returncode)
@@ -40,7 +40,7 @@ class ArtifactSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="provider-runner-test-") as directory:
             root=Path(directory);core=root/"core.jar";core.write_bytes(b"private invalid artifact")
             archive=root/"runtime.tar.gz";archive.write_bytes(b"private invalid runtime")
-            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]:
+            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]:
                 jar=root/name;jar.parent.mkdir(parents=True);jar.write_bytes(b"private placeholder")
             result=self.invoke(root,core,archive,hashlib.sha256(core.read_bytes()).hexdigest())
             self.assertEqual(2,result.returncode)
@@ -51,7 +51,7 @@ class ArtifactSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="oidc-runner-test-") as directory:
             root=Path(directory);core=root/"core.jar";core.write_bytes(b"private artifact")
             archive=root/"runtime.tar.gz";archive.write_bytes(b"private runtime")
-            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]:
+            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]:
                 jar=root/name;jar.parent.mkdir(parents=True);jar.write_bytes(b"private placeholder")
             result=self.invoke(root,core,archive,hashlib.sha256(core.read_bytes()).hexdigest(),"0"*64)
             self.assertEqual(2,result.returncode)

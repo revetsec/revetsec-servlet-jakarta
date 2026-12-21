@@ -79,10 +79,10 @@ def main():
     schema=pg/"webauthn-schema.sql"
     store_sources=sorted((pg/"src/main/java").rglob("*.java"))
     required_store_sources=[pg/"src/main/java/example/pending"/name for name in ["PostgresqlWebAuthnStore.java","WebAuthnPgScope.java","WebAuthnPgLocks.java","WebAuthnPgCapacity.java","WebAuthnPgTransactions.java"]]
-    image="sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a"
+    image="sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     new_sources=[args.servlet_source or fixture/"DurablePasskeyServlet.java",args.fixture_source or fixture/"DurablePasskeyFixture.java"]
     bridge=pg/"src/test/java/com/revetsec/webauthn/WebAuthnFixtureWorker.java"
     sources=[*recipes,*new_sources,bridge]
@@ -143,7 +143,11 @@ def main():
                 # The unpublished normal store JAR has manifest Class-Path entries. Supply exact
                 # links for javac only; runtime WAR has only the five explicitly selected JARs.
                 compile_inputs=instance/"compile-inputs";compile_inputs.mkdir();compile_store=compile_inputs/"store.jar";shutil.copyfile(args.store_jar,compile_store);links=compile_inputs/"lib";links.mkdir()
-                for name,p in [("revetsec-1.0.0.jar",args.core_jar),("pyranid-4.9.0.jar",args.pyranid_jar),("postgresql-42.7.14.jar",args.driver_jar),("checker-qual-3.55.1.jar",args.checker_qual_jar)]:shutil.copyfile(p,links/name)
+                for name, source in [("revetsec-1.2.0.jar", args.core_jar),
+                                     ("pyranid-4.10.1.jar", args.pyranid_jar),
+                                     ("postgresql-42.7.15.jar", args.driver_jar),
+                                     ("checker-qual-3.55.1.jar", args.checker_qual_jar)]:
+                    shutil.copyfile(source, links / name)
                 classpath=os.pathsep.join(map(str,[args.core_jar,args.adapter_jar,compile_store,args.pyranid_jar,args.driver_jar,home/"lib/servlet-api.jar",*annotations]))
                 command = [str(args.java_home/"bin/javac"), "--release", "17", "-proc:none", "-Xlint:all", "-Werror",
                            "-cp", classpath, "-d", str(classes), *map(str, sources)]

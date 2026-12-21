@@ -64,7 +64,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletOidcRpRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe, fixture/"OidcRpServlet.java", fixture/"OidcProviderFixture.java"]
     auditor = repo/"verification/nullability/NullabilityAudit.java"
     for item in [args.tomcat_archive, args.core_jar, args.adapter_jar, *annotations, *sources, auditor, pins_path]:
@@ -137,7 +137,7 @@ def main():
                 (base/"conf/server.xml").write_text(
                     f'<Server port="-1"><Service name="fixture"><Connector address="127.0.0.1" port="{port}"'
                     ' protocol="HTTP/1.1" scheme="https" secure="true" connectionTimeout="2000"'
-                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="16384"'
+                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="32768"'
                     ' maxHeaderCount="64" maxParameterCount="32" maxPostSize="70000" maxSwallowSize="70000"'
                     ' maxConnections="32" maxThreads="16" acceptCount="16"/><Engine name="fixture" defaultHost="localhost">'
                     '<Host name="localhost" appBase="webapps" autoDeploy="false" deployOnStartup="true" unpackWARs="false"/>'
@@ -275,6 +275,10 @@ def main():
                     check("initial-state-empty",state()["sessions"]==0 and state()["attempts"]==0 and state()["state_bytes"]==0)
                     check("bootstrap-requires-exact-origin",request("POST","/session",b"begin=1",media)[0]==403 and state()["sessions"]==0)
                     control("admission-deny");check("admission-before-session-allocation",request("POST","/session",b"begin=1",[*media,*origin])[0]==429 and state()["sessions"]==0);control("admission-allow")
+                    factory=[("X-Fixture-Factory","1")];opened=request("POST","/session",b"begin=1",[*media,*origin,*factory]);assert opened[0]==200,"factory-session-bootstrap"
+                    prepared=request("POST","/login/query",encoded({"csrf":data(opened)["csrf"]}),[*media,*origin,*factory,("Cookie",cookie(opened,"__Host-oidc-session"))])
+                    check("factory-login-without-advertised-s256",prepared[0]==302,prepared[0]);target=urllib.parse.urlsplit(header(prepared,"location"));sent=dict(urllib.parse.parse_qsl(target.query,strict_parsing=True))
+                    check("factory-login-still-sends-s256",target.hostname=="login.provider.example" and sent["code_challenge_method"]=="S256" and len(sent["code_challenge"])==43)
                     for outcome in ["unavailable","unknown"]:
                         browser=bootstrap();before=state();control("pending-save-"+outcome)
                         refused=request("POST","/login/query",encoded({"csrf":browser["csrf"]}),[*media,*origin,("Cookie",browser["cookie"])])
@@ -302,10 +306,31 @@ def main():
                     tx=begin(mutation="endpoint-unavailable");before=state();refused=complete(tx)
                     check("token-endpoint-outage-withholds-without-retry",refused[0]==503 and state()["token_posts"]==before["token_posts"]+1 and state()["pkce_verified"]==before["pkce_verified"]+1 and state()["authenticated_sessions"]==before["authenticated_sessions"] and not any(c.startswith("__Host-oidc-session=") for c in cookies(refused)),refused[0])
                     check("consumed-code-outage-cannot-be-replayed",complete(tx)[0]==401 and state()["token_posts"]==before["token_posts"]+1)
-                    for mutation in ["wrong-nonce","missing-nonce","wrong-issuer","wrong-audience","wrong-access-hash","wrong-code-hash","expired","signature","old-auth-time","future-auth-time","missing-auth-time","unmapped"]:
+                    for mutation in ["wrong-nonce","missing-nonce","wrong-issuer","wrong-audience","wrong-access-hash","wrong-code-hash","expired","signature","old-auth-time","future-auth-time","future-issued-at","missing-auth-time","unmapped"]:
                         tx=begin("query",mutation=mutation);before=state();done=complete(tx);after=state()
                         check("signed-token-policy-"+mutation,done[0]==(403 if mutation=="unmapped" else 400) and after["authenticated_sessions"]==before["authenticated_sessions"] and not any(c.startswith("__Host-oidc-session=") for c in cookies(done)),done[0])
                         check("id-token-rejection-before-account-"+mutation,after["lookups"]==before["lookups"]+(1 if mutation=="unmapped" else 0))
+                    for allowed in ["host-clock-behind","host-clock-ahead"]:
+                        done=complete(begin(mutation=allowed));check("allowed-clock-difference-"+allowed,done[0]==303,done[0]);assert logout(authenticated(done))[0]==200
+                    tx=begin();control("lookup-nearly-lapse");done=complete(tx);check("token-within-allowance-after-account-work",done[0]==303,done[0]);assert logout(authenticated(done))[0]==200
+                    tx=begin();before=state();control("lookup-lapse");done=complete(tx);check("token-lapsed-during-account-work-refused",done[0]==401 and state()["authenticated_sessions"]==before["authenticated_sessions"],done[0])
+                    # The user pressed Back at the provider and signs in again. The newer attempt replaces the unfinished one.
+                    browser=bootstrap();first=begin(browser=browser);before=state();second=begin("form-post",browser=browser);after=state()
+                    check("new-login-replaces-unfinished-attempt",after["attempts"]==before["attempts"] and after["state_bytes"]==before["state_bytes"])
+                    late=complete({**first,"pending":second["pending"]});now=state()
+                    check("replaced-callback-refused-without-spending-newer-attempt",late[0]==400 and not cookies(late) and now["attempts"]==after["attempts"] and now["pending_consumed"]==after["pending_consumed"] and now["token_posts"]==after["token_posts"],late[0])
+                    check("replaced-cookie-selects-nothing",complete(first)[0]==401 and state()["token_posts"]==after["token_posts"])
+                    done=complete(second);check("newer-attempt-completes-after-late-callback",done[0]==303,done[0]);signed=authenticated(done)
+                    def login(browser):return request("POST","/login/query",encoded({"csrf":browser["csrf"]}),[*media,*origin,("Cookie",browser["cookie"])])
+                    check("signed-in-session-cannot-start-login",login(signed)[0]==409);assert logout(signed)[0]==200
+                    tx=begin();before=state();control("block-token")
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+                        pending=worker.submit(complete,tx)
+                        try:
+                            wait_blocked();refused=login(tx);check("login-refused-only-while-callback-runs",refused[0]==409 and not cookies(refused) and state()["attempts"]==before["attempts"],refused[0])
+                        finally:control("release")
+                        done=pending.result(timeout=5)
+                    check("running-callback-unaffected-by-refused-login",done[0]==303,done[0]);assert logout(authenticated(done))[0]==200
                     tx=begin();before=state();control("deny");denied=complete(tx);control("allow")
                     check("current-login-account-policy-required",denied[0]==403 and state()["authenticated_sessions"]==before["authenticated_sessions"],denied[0])
                     for bad in ["wrong-state","missing-issuer","wrong-issuer","wrong-response-mode"]:
@@ -315,6 +340,7 @@ def main():
                         elif bad=="wrong-issuer":reply=complete(tx,{"iss":"https://attacker.invalid"})
                         else:reply=complete(tx,mode="form-post")
                         check("callback-binding-"+bad,reply[0]==400 and state()["token_posts"]==before["token_posts"] and state()["lookups"]==before["lookups"],reply[0])
+                    tx=begin();before=state();refused=complete(tx,{"state":None});check("callback-without-state-spends-nothing",refused[0]==400 and state()["attempts"]==before["attempts"] and state()["pending_consumed"]==before["pending_consumed"],refused[0]);assert complete(tx)[0]==303
                     tx=begin("form-post");before=state()
                     check("form-post-cannot-downgrade-to-query",complete(tx,mode="query")[0]==400 and state()["token_posts"]==before["token_posts"])
                     a=begin();b=begin();before=state();mixed=complete(a,browser=b)
@@ -341,6 +367,39 @@ def main():
                     tx=begin();before=state();head=request("HEAD","/callback?"+urllib.parse.urlencode(tx["fields"]),headers=[("Cookie",tx["cookie"]+"; "+tx["pending"])])
                     check("unsupported-callback-method-preserves-pending",head[0]==405 and not head[2] and not cookies(head) and state()["pending_consumed"]==before["pending_consumed"] and state()["attempts"]==before["attempts"])
                     check("valid-callback-after-unsupported-method",complete(tx)[0]==303)
+                    # Other applications on this host choose these cookies. They are neither judged nor trusted.
+                    unrelated=[("google-state",'g_state={"i_l":0,"i_ll":1765843200000}'),("comma","prefs=a,b"),("nameless","dark"),("repeated","theme=a; theme=b"),
+                        ("quoted",'note="a b"'),("non-ascii","city=Z\u00fcrich"),("near-miss","x__Host-oidc-session=a; __Host-oidc-session2=b"),("many","; ".join("c"+str(n)+"=v" for n in range(60))),("long","wide="+"x"*9000)]
+                    def filled(selected,total):return "w="+"x"*(total-len(selected)-4)+"; "+selected
+                    for name,value in unrelated:
+                        tx=begin();before=state();done=complete(tx,browser={"cookie":value+"; "+tx["cookie"]})
+                        check("unrelated-cookie-"+name+"-callback",done[0]==303 and state()["token_posts"]==before["token_posts"]+1,done[0]);fresh=authenticated(done)
+                        check("unrelated-cookie-"+name+"-session",request("GET","/account/tenant/alice",headers=[("Cookie",fresh["cookie"]+"; "+value)])[0]==200)
+                        assert logout(fresh)[0]==200
+                    tx=begin();before=state();session=tx["cookie"];pending=tx["pending"]
+                    for name,value in [("repeated-session",session+"; "+session+"; "+pending),("repeated-pending",session+"; "+pending+"; "+pending),("quoted-pending",session+"; "+pending.replace("=",'="',1)+'"'),
+                            ("missing-session",pending),("only-near-miss","x"+session+"; "+pending),("other-whitespace","\u00a0"+session+"; "+pending),("over-limit",filled(session+"; "+pending,16385))]:
+                        reply=request("GET","/callback?"+urllib.parse.urlencode(tx["fields"]),headers=[("Cookie",value)]);after=state()
+                        check("selected-cookie-"+name+"-refused",400<=reply[0]<500 and after["token_posts"]==before["token_posts"] and after["pending_consumed"]==before["pending_consumed"] and after["attempts"]==before["attempts"],reply[0])
+                    at_limit=request("GET","/callback?"+urllib.parse.urlencode(tx["fields"]),headers=[("Cookie",filled(session+"; "+pending,16384))]);check("cookie-at-limit-completes",at_limit[0]==303,at_limit[0]);fresh=authenticated(at_limit)
+                    check("session-cookie-at-limit",request("GET","/account/tenant/alice",headers=[("Cookie",filled(fresh["cookie"],16384))])[0]==200);assert logout(fresh)[0]==200
+                    wide=request("GET","/session",headers=[("X-Wide","x"*4097)]);check("other-header-limits-unchanged",wide[0]==400,wide[0])
+                    # A no-referrer provider page posts its form with the literal Origin "null". Nothing else accepts that value.
+                    def posted(origins):return request("POST","/callback",encoded(tx["fields"]),[*media,*[("Origin",value) for value in origins],("Cookie",tx["cookie"]+"; "+tx["pending"])])
+                    tx=begin("form-post");before=state()
+                    for name,origins in [("foreign",["https://attacker.invalid"]),("application",["https://app.example"]),("empty",[""]),("null-prefix",["null.example"]),("null-twice",["null","null"]),("null-and-provider",["null",tx["issuer"]])]:
+                        reply=posted(origins);after=state()
+                        check("form-post-origin-"+name+"-refused",reply[0]==403 and after["token_posts"]==before["token_posts"] and after["pending_consumed"]==before["pending_consumed"] and after["attempts"]==before["attempts"],reply[0])
+                    check("form-post-null-origin-needs-the-pending-cookie",request("POST","/callback",encoded(tx["fields"]),[*media,("Origin","null"),("Cookie",tx["cookie"])])[0]==401 and state()["pending_consumed"]==before["pending_consumed"])
+                    done=posted(["null"]);check("form-post-null-origin-completes",done[0]==303 and state()["token_posts"]==before["token_posts"]+1 and state()["pkce_verified"]==before["pkce_verified"]+1,done[0]);fresh=authenticated(done)
+                    check("form-post-null-origin-replay-denied",posted(["null"])[0]==401)
+                    tx=begin("form-post");before=state();wrong=request("POST","/callback",encoded({**tx["fields"],"state":"wrong"}),[*media,("Origin","null"),("Cookie",tx["cookie"]+"; "+tx["pending"])])
+                    check("form-post-null-origin-still-checks-state",wrong[0]==400 and state()["token_posts"]==before["token_posts"],wrong[0])
+                    tx=begin();before=state();query=complete(tx,extra=[("Origin","null")]);check("query-callback-null-origin-refused",query[0]==403 and state()["pending_consumed"]==before["pending_consumed"] and state()["attempts"]==before["attempts"],query[0])
+                    opaque=[("Origin","null")];anonymous=bootstrap()
+                    check("session-null-origin-refused",request("POST","/session",b"begin=1",[*media,*opaque])[0]==403)
+                    check("login-null-origin-refused",request("POST","/login/form-post",encoded({"csrf":anonymous["csrf"]}),[*media,*opaque,("Cookie",anonymous["cookie"])])[0]==403)
+                    check("logout-null-origin-refused",request("POST","/logout",encoded({"csrf":fresh["csrf"]}),[*media,*opaque,("Cookie",fresh["cookie"])])[0]==403)
                     def padded(transaction):
                         prefix=encoded(transaction["fields"])+b"".join(b"&pad"+str(n).encode()+b"="+b"a"*8180 for n in range(1,4))+b"&pad4="
                         return prefix+b"a"*(32768-len(prefix))
@@ -405,7 +464,7 @@ def main():
                     control("rollback");check("rollback-refuses-future-created-session",data(request("GET","/session",headers=[("Cookie",recovered["cookie"])]))["authenticated"] is False)
                     control("recover-clock");tx=begin();control("outage");before=state();refused=complete(tx)
                     check("key-source-outage-withholds-without-retry",refused[0]==503 and state()["key_requests"]==before["key_requests"]+1 and state()["lookups"]==before["lookups"] and state()["authenticated_sessions"]==before["authenticated_sessions"] and not any(c.startswith("__Host-oidc-session=") for c in cookies(refused)),refused[0])
-                    check("key-source-failure-pending-cannot-be-replayed",complete(tx)[0]==401 and state()["token_posts"]==before["token_posts"]+1 and state()["key_requests"]==before["key_requests"]+1)
+                    check("key-source-failure-pending-cannot-be-replayed",complete(tx)[0]==401 and state()["token_posts"]==before["token_posts"] and state()["key_requests"]==before["key_requests"]+1)
                     receipt["finalState"]=state();receipt["success"]=True
             finally:
                 if process is not None:

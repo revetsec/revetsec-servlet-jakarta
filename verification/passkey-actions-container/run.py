@@ -65,7 +65,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletPasskeyActionsRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe,fixture/"PasskeyActionsServlet.java",fixture/"PasskeyActionsFixture.java",repo/"verification/m12-container/M12FaultStore.java"]
     auditor = repo/"verification/nullability/NullabilityAudit.java"
     for item in [args.tomcat_archive, args.core_jar, args.adapter_jar, *annotations, *sources, auditor, pins_path]:
@@ -138,7 +138,7 @@ def main():
                 (base/"conf/server.xml").write_text(
                     f'<Server port="-1"><Service name="fixture"><Connector address="127.0.0.1" port="{port}"'
                     ' protocol="HTTP/1.1" scheme="https" secure="true" connectionTimeout="2000"'
-                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="16384"'
+                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="32768"'
                     ' maxHeaderCount="64" maxParameterCount="32" maxPostSize="70000" maxSwallowSize="70000"'
                     ' maxConnections="32" maxThreads="16" acceptCount="16"/><Engine name="fixture" defaultHost="localhost">'
                     '<Host name="localhost" appBase="webapps" autoDeploy="false" deployOnStartup="true" unpackWARs="false"/>'
@@ -281,11 +281,24 @@ def main():
                                 ("encoded-path","/%72eauth/start",b"",[]),
                                 ("duplicate-csrf","/reauth/start",b"",[("X-CSRF-Token",browser["csrf"])]),
                                 ("duplicate-cookie","/reauth/start",b"",[("Cookie",browser["cookie"])]),
-                                ("cookie-name-ambiguity","/reauth/start",b"",[("Cookie","other=x; other=y")]),
                                 ("bearer-rejected","/reauth/start",b"",[("Authorization","Bearer untrusted")]),
                                 ("forwarded-rejected","/reauth/start",b"",[("Forwarded","proto=https")]),
                                 ("empty-route-extra-byte","/reauth/start",b"x",[])]:
                                 reply=request("POST",path,body,fields(browser,False,extra));check("raw-carrier-"+name,reply[0]==400 and state()["store_effects"]==untouched and grants()==0,reply[0])
+                            # Other applications on this host choose these cookies. They are neither judged nor trusted.
+                            unrelated=[("google-state",'g_state={"i_l":0,"i_ll":1765843200000}'),("comma","prefs=a,b"),("nameless","dark"),("repeated","theme=a; theme=b"),
+                                ("quoted",'note="a b"'),("non-ascii","city=Z\u00fcrich"),("near-miss","x__Host-passkey-actions=a; __Host-passkey-actions2=b"),("many","; ".join("c"+str(n)+"=v" for n in range(60))),("long","wide="+"x"*9000)]
+                            def filled(selected,total):return "w="+"x"*(total-len(selected)-4)+"; "+selected
+                            for name,value in unrelated:
+                                reply=request("POST","/session",headers=[*origin,("Cookie",value)]);check("unrelated-cookie-"+name+"-bootstrap",reply[0]==200,reply[0]);anonymous={"cookie":cookie(reply,"__Host-passkey-actions"),"csrf":data(reply)["csrf"]}
+                                reply=request("POST","/access-login",headers=fields({**anonymous,"cookie":value+"; "+anonymous["cookie"]},True));check("unrelated-cookie-"+name+"-login",reply[0]==200,reply[0]);selected=cookie(reply,"__Host-passkey-actions")
+                                check("unrelated-cookie-"+name+"-session",data(request("GET","/session",headers=[("Cookie",selected+"; "+value)]))["authenticated"]is True)
+                            selected=browser["cookie"]
+                            for name,value,expected in [("repeated",selected+"; "+selected,400),("quoted",selected.replace("=",'="',1)+'"',400),("over-limit",filled(selected,16385),400),("only-near-miss","x"+selected,403),("other-whitespace","\u00a0"+selected,403)]:
+                                reply=request("POST","/reauth/start",headers=fields({**browser,"cookie":value}));check("selected-cookie-"+name+"-refused",reply[0]==expected and state()["store_effects"]==untouched,reply[0])
+                            check("cookie-at-limit-session",data(request("GET","/session",headers=[("Cookie",filled(selected,16384))]))["authenticated"]is True)
+                            check("bootstrap-refuses-its-own-cookie",request("POST","/session",headers=[*origin,("Cookie","theme=a; "+selected)])[0]==400)
+                            check("second-cookie-field-refused",request("GET","/session",headers=[("Cookie",selected),("Cookie","theme=a")])[0]==400)
                             missing=request("POST","/reauth/start",headers=[*origin,("Cookie",browser["cookie"])]);check("missing-csrf-before-core",missing[0]==400 and state()["store_effects"]==untouched)
                             step=reauth(browser);base=state()["store_effects"]
                             for name,body,extra,chunked in [("declared-over-cap",b"x"*65537,json_media,False),("chunked-over-cap",b"x"*65537,json_media,True),("wrong-media",b"{}",form_media,False),("duplicate-media",b"{}",[*json_media,*json_media],False)]:

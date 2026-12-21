@@ -46,7 +46,7 @@ public final class ScimDirectoryServlet extends HttpServlet{
                 if(request.getQueryString()!=null)throw new IllegalArgumentException("Fixture route");String path=request.getPathInfo();if(path==null)throw new IllegalArgumentException("Fixture route");
                 if(path.startsWith("/token/")){
                     String[] parts=path.split("/",-1);if(parts.length!=4||!request.getMethod().equals("GET")||request.getContentLengthLong()>0)throw new IllegalArgumentException("Fixture token");
-                    if(!Set.of("valid","wrong-key","wrong-issuer","wrong-audience","expired","future","unmapped","missing-client","missing-tenant","wrong-tenant","no-scope","read-only","role-claim-admin","wrong-type").contains(parts[3]))throw new IllegalArgumentException("Fixture token mode");
+                    if(!Set.of("valid","wrong-key","wrong-issuer","wrong-audience","expired","future","host-clock-behind","host-clock-ahead","unmapped","missing-client","missing-tenant","wrong-tenant","no-scope","read-only","role-claim-admin","wrong-type").contains(parts[3]))throw new IllegalArgumentException("Fixture token mode");
                     send(response,200,JsonObject.builder().put("token",this.fixture.token(parts[2],parts[3])).build());return;
                 }
                 if(path.startsWith("/password/")){

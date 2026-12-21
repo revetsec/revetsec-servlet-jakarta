@@ -2,7 +2,7 @@
 
 Revetsec helpers for applications on the `jakarta.servlet` API.
 
-Version 1.0.0 is this adapter's first compatibility release. OAuth client, bearer, issuer, SAML, SCIM and WebAuthn transport helpers are implemented.
+Version 1.2.0 requires Revetsec core 1.2.0 or later, Jakarta Servlet 6.1 and Java 17.0.3 or newer. Before upgrading, review the [core migration notes](https://github.com/revetsec/revetsec/blob/main/CHANGELOG.md#migration-notes).
 
 See the [Javadoc](https://jakarta.javadoc.revetsec.com) for the API reference.
 
@@ -18,6 +18,7 @@ The helpers are static classes:
 
 - `ServletOAuth`: the authorization response of an OAuth or OpenID Connect callback, from a GET query or a POST form, controlled rejection of other methods (including HEAD), and redirect responses
 - `ServletBearer`: a request's bearer token, for resource servers
+- `ServletDpop`: a request's DPoP-bound access token and its proof, checked by core, for resource servers
 - `ServletOAuthAuthorizationServer`: bounded raw issuer authorization, token, revocation and introspection input, controlled core rejection at the header-name cutoff, and exact core-prepared response writing
 - `ServletSaml`: bounded original-body, Content-Type and raw-query SAML parsing, plus exact HTTPS redirect and prepared authentication/logout POST-form responses
 - `ServletScim`: a SCIM request's query, body and precondition headers, and the response for a SCIM result
@@ -27,6 +28,15 @@ The helpers are static classes:
 `ServletBrowserRequestOrigins.browserRequestOriginResultFor(policy, request)` installs no filter and changes no
 state. Use it on browser-facing mutation routes alongside trusted host routing, current session/action or synchronizer
 tokens, and application authorization. The core policy is request-origin admission, not a complete CSRF defense.
+
+### DPoP-bound access tokens (1.2.0)
+
+`ServletDpop.accessTokenResultFor(validator, request)` checks an `Authorization: DPoP` credential and its `DPoP` proof
+with core's `DpopAccessTokenValidator`. It needs Revetsec core 1.2.0 or later. The helper passes the method, the undecoded
+request URI and both headers, duplicates included. It never uses the request's host, scheme or forwarding headers: set
+the API's public address with the validator's `publicBaseUri`. Call it once for each request and before any Servlet
+forward. The [recipe](docs/resource-server.md#dpop-bound-tokens) shows a complete check, and the
+[guide](https://www.revetsec.com/docs/protect-an-api#accept-dpop-bound-tokens) covers the replay cache, proxies and browser clients.
 
 ### Provider-initiated OIDC logout (1.1.0)
 
@@ -41,7 +51,7 @@ shows the transaction and the scope of each selector.
 
 ### Installation
 
-The 1.1.0 adapter requires Revetsec core 1.1.0 or later. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides ML-DSA; see the core [post-quantum guide](https://github.com/revetsec/revetsec/blob/main/docs/post-quantum.md).
+The 1.2.0 adapter requires Revetsec core 1.2.0 or later. JDK 17 or newer is required, with a minimum runtime of Java 17.0.3. ML-DSA signing and verification need a Java runtime that provides ML-DSA; see the core [post-quantum guide](https://github.com/revetsec/revetsec/blob/main/docs/post-quantum.md).
 
 Revetsec core and the Servlet API are `provided` dependencies of this adapter, so your application declares all three coordinates below. The adapter is compiled against `jakarta.servlet-api` 6.1.0 (Servlet 6.1). At runtime the Servlet API comes from your servlet container, so declare it `provided` (Maven) or `compileOnly` (Gradle).
 
@@ -53,12 +63,12 @@ See [available adapter versions on Maven Central](https://central.sonatype.com/a
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec-servlet-jakarta</artifactId>
-  <version>1.1.0</version>
+  <version>1.2.0</version>
 </dependency>
 <dependency>
   <groupId>com.revetsec</groupId>
   <artifactId>revetsec</artifactId>
-  <version>1.1.0</version>
+  <version>1.2.0</version>
 </dependency>
 <dependency>
   <groupId>jakarta.servlet</groupId>
@@ -76,8 +86,8 @@ repositories {
 }
 
 dependencies {
-  implementation 'com.revetsec:revetsec-servlet-jakarta:1.1.0'
-  implementation 'com.revetsec:revetsec:1.1.0'
+  implementation 'com.revetsec:revetsec-servlet-jakarta:1.2.0'
+  implementation 'com.revetsec:revetsec:1.2.0'
   compileOnly 'jakarta.servlet:jakarta.servlet-api:6.1.0'
 }
 ```

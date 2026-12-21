@@ -66,7 +66,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletSamlSpRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe, repo/"verification/saml-sp-container/SamlSpServlet.java", fixture/"SamlSpFixture.java"]
     key_root=repo.parent/"revetsec/src/test/resources/fixtures/keys"
     key=args.encryption_key or key_root/"sp-encryption-rsa-2048-key.pem"
@@ -296,7 +296,8 @@ def main():
                     check("encrypted-current-account-policy",reply[0]==403 and no_publication(reply) and state()["authenticated_sessions"]==before["authenticated_sessions"]);control("allow")
                     fresh=authenticated(complete(begin()));control("generation")
                     check("encrypted-current-account-generation",request("GET","/account/tenant/alice",headers=[("Cookie",fresh["cookie"])])[0]==403);logout(fresh)
-                    tx=begin();before=state();control("lookup-expire");reply=complete(tx)
+                    tx=begin(mutation="short-lived");control("lookup-nearly-expire");reply=complete(tx);check("encrypted-assertion-within-allowance-after-account",reply[0]==303,reply[0]);logout(authenticated(reply));control("recover-clock")
+                    tx=begin(mutation="short-lived");before=state();control("lookup-expire");reply=complete(tx)
                     check("encrypted-exact-assertion-expiry-after-account",reply[0]==401 and no_publication(reply) and state()["authenticated_sessions"]==before["authenticated_sessions"],reply[0]);control("recover-clock")
                     tx=begin();before=state();control("block-account")
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1)as pool:

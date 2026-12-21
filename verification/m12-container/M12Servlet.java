@@ -390,7 +390,7 @@ public final class M12Servlet extends HttpServlet {
         if (result instanceof WebAuthnAuthenticationResult.Succeeded succeeded) {
             WebAuthnAuthentication proof = succeeded.getAuthentication();
             if (!MessageDigest.isEqual(USER, proof.getUserHandle())
-                    || (!reauthentication && proof.getKind() != WebAuthnAuthentication.Kind.SIGN_IN)) {
+                    || !proof.isUserVerificationEstablished()) {
                 send(response, 500, ""); return;
             }
             send(response, 204, "");

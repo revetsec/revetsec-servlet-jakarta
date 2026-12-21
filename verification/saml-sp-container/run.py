@@ -64,7 +64,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletSamlSpRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe, fixture/"SamlSpServlet.java", fixture/"SamlSpFixture.java"]
     auditor = repo/"verification/nullability/NullabilityAudit.java"
     for item in [args.tomcat_archive, args.core_jar, args.adapter_jar, *annotations, *sources, auditor, pins_path]:
@@ -137,7 +137,7 @@ def main():
                 (base/"conf/server.xml").write_text(
                     f'<Server port="-1"><Service name="fixture"><Connector address="127.0.0.1" port="{port}"'
                     ' protocol="HTTP/1.1" scheme="https" secure="true" connectionTimeout="2000"'
-                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="16384"'
+                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="32768"'
                     ' maxHeaderCount="64" maxParameterCount="32" maxPostSize="70000" maxSwallowSize="70000"'
                     ' maxConnections="32" maxThreads="16" acceptCount="16"/><Engine name="fixture" defaultHost="localhost">'
                     '<Host name="localhost" appBase="webapps" autoDeploy="false" deployOnStartup="true" unpackWARs="false"/>'
@@ -269,10 +269,31 @@ def main():
                         check("one-use-callback-"+mode,complete(tx)[0]==401)
                         check("current-tenant-owner-"+mode,request("GET","/account/tenant/alice",headers=[("Cookie",fresh["cookie"])])[0]==200 and request("GET","/account/other/alice",headers=[("Cookie",fresh["cookie"])])[0]==403 and request("GET","/account/tenant/bob",headers=[("Cookie",fresh["cookie"])])[0]==403)
                         logout(fresh)
-                    for mutation in ["wrong-key","wrong-issuer","wrong-audience","wrong-destination","wrong-request","wrong-recipient","expired","future-authn","prior-request-authn","old-authn","unmapped","duplicate-assertion","duplicate-id","doctype","encrypted-bad","tamper-subject","xsw-outside-assertion","xsw-unsigned-assertion","xslt-transform","external-reference"]:
+                    for mutation in ["wrong-key","wrong-issuer","wrong-audience","wrong-destination","wrong-request","wrong-recipient","expired","issued-too-late","future-authn","prior-request-authn","old-authn","session-ended","unmapped","duplicate-assertion","duplicate-id","doctype","encrypted-bad","tamper-subject","xsw-outside-assertion","xsw-unsigned-assertion","xslt-transform","external-reference"]:
                         tx=begin(mode="post",mutation=mutation);before=state();reply=complete(tx)
                         check("signed-xml-mutation-"+mutation,reply[0] in [400,401,403,503] and no_publication(reply) and state()["authenticated_sessions"]==before["authenticated_sessions"],reply[0])
                         check("mutation-pending-not-retried-"+mutation,complete(tx)[0]==401 and state()["consumed"]==before["consumed"]+1)
+                    # The host and IdP clocks may differ by the library's default allowance, three minutes, in either direction.
+                    for allowed in ["host-clock-behind","host-clock-ahead"]:
+                        reply=complete(begin(mode="post",mutation=allowed));check("allowed-clock-difference-"+allowed,reply[0]==303,reply[0]);fresh=authenticated(reply)
+                        check("allowed-clock-difference-session-"+allowed,request("GET","/account/tenant/alice",headers=[("Cookie",fresh["cookie"])])[0]==200);logout(fresh)
+                    # The user pressed Back at the IdP and signs in again. The newer attempt replaces the unfinished one.
+                    browser=bootstrap();first=begin(browser=browser);before=state();second=begin(mode="post",browser=browser);after=state()
+                    check("new-login-replaces-unfinished-attempt",after["attempts"]==before["attempts"] and after["state_bytes"]==before["state_bytes"])
+                    late=complete({**first,"pending":second["pending"]});now=state()
+                    check("replaced-response-refused-without-spending-newer-attempt",late[0]==400 and not cookies(late) and now["attempts"]==after["attempts"] and now["consumed"]==after["consumed"],late[0])
+                    check("replaced-cookie-selects-nothing",complete(first)[0]==401 and state()["consumed"]==after["consumed"])
+                    reply=complete(second);check("newer-attempt-completes-after-late-response",reply[0]==303,reply[0]);signed=authenticated(reply)
+                    def login(browser):return request("POST","/login/idp-a/redirect",encoded({"csrf":browser["csrf"]}),[*media,*origin,("Cookie",browser["cookie"])])
+                    check("signed-in-session-cannot-start-login",login(signed)[0]==409);logout(signed)
+                    tx=begin();before=state();control("block-account")
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        pending=pool.submit(complete,tx)
+                        try:
+                            wait_blocked();refused=login(tx);check("login-refused-only-while-response-runs",refused[0]==409 and not cookies(refused) and state()["attempts"]==before["attempts"],refused[0])
+                        finally:control("release")
+                        reply=pending.result(timeout=6)
+                    check("running-response-unaffected-by-refused-login",reply[0]==303,reply[0]);logout(authenticated(reply))
                     tx=begin(mutation="comment-split");fresh=authenticated(complete(tx));check("canonical-equivalent-comment-preserves-logical-subject",request("GET","/account/tenant/alice",headers=[("Cookie",fresh["cookie"])])[0]==200);logout(fresh)
                     tx=begin();before=state();reply=complete(tx,cookies_override=tx["cookie"],origin_override="null")
                     check("null-origin-without-browser-pending-denied",reply[0]==401 and state()["consumed"]==before["consumed"] and no_publication(reply))
@@ -282,6 +303,19 @@ def main():
                     tx=begin();before=state();other=bootstrap();reply=complete(tx,cookies_override=other["cookie"]+'; '+tx["pending"])
                     check("wrong-current-session-before-consume",reply[0]==401 and state()["consumed"]==before["consumed"] and no_publication(reply))
                     fresh=authenticated(complete(tx));logout(fresh)
+                    # Other applications on this host choose these cookies. They are neither judged nor trusted.
+                    unrelated=[("google-state",'g_state={"i_l":0,"i_ll":1765843200000}'),("comma","prefs=a,b"),("nameless","dark"),("repeated","theme=a; theme=b"),
+                        ("quoted",'note="a b"'),("non-ascii","city=Z\u00fcrich"),("near-miss","x__Host-saml-session=a; __Host-saml-session2=b"),("many","; ".join("c"+str(n)+"=v" for n in range(60))),("long","wide="+"x"*9000)]
+                    def filled(selected,total):return "w="+"x"*(total-len(selected)-4)+"; "+selected
+                    for name,value in unrelated:
+                        tx=begin();reply=complete(tx,cookies_override=value+"; "+tx["cookie"]+"; "+tx["pending"])
+                        check("unrelated-cookie-"+name+"-callback",reply[0]==303,reply[0]);fresh=authenticated(reply)
+                        check("unrelated-cookie-"+name+"-session",request("GET","/account/tenant/alice",headers=[("Cookie",fresh["cookie"]+"; "+value)])[0]==200);logout(fresh)
+                    tx=begin();before=state();session=tx["cookie"];pending=tx["pending"]
+                    for name,value in [("repeated-session",session+"; "+session+"; "+pending),("quoted-pending",session+"; "+pending.replace("=",'="',1)+'"'),("only-near-miss","x"+session+"; "+pending),
+                            ("other-whitespace","\u00a0"+session+"; "+pending),("over-limit",filled(session+"; "+pending,16385))]:
+                        reply=complete(tx,cookies_override=value);check("selected-cookie-"+name+"-refused",400<=reply[0]<500 and state()["consumed"]==before["consumed"] and no_publication(reply),reply[0])
+                    at_limit=complete(tx,cookies_override=filled(session+"; "+pending,16384));check("cookie-at-limit-completes",at_limit[0]==303,at_limit[0]);logout(authenticated(at_limit))
                     tx=begin();before=state();bad=tx["mint"]["body"].encode()+b'&RelayState=other'
                     check("raw-duplicate-field-before-consume",complete(tx,body=bad)[0]==400 and state()["consumed"]==before["consumed"])
                     check("raw-query-form-confusion",request("POST","/acs?RelayState=other",tx["mint"]["body"].encode(),[*media,("Cookie",tx["cookie"]+'; '+tx["pending"]),("Origin","https://idpa.example.test")])[0]==400 and state()["consumed"]==before["consumed"])
@@ -298,8 +332,9 @@ def main():
                         browser=bootstrap();control(fault);before=state();reply=request("POST","/login/idp-a/post",encoded({"csrf":browser["csrf"]}),[*media,*origin,("Cookie",browser["cookie"])])
                         check("pending-"+fault+"-no-delivery",reply[0]==503 and no_publication(reply) and state()["attempts"]==before["attempts"])
                     tx=begin();control("consume-unknown");before=state();reply=complete(tx);check("pending-consume-unknown-no-proof",reply[0]==503 and no_publication(reply) and state()["lookups"]==before["lookups"] and complete(tx)[0]==401)
+                    tx=begin(mutation="short-lived");control("lookup-nearly-expire");reply=complete(tx);check("assertion-within-allowance-after-account-work",reply[0]==303,reply[0]);logout(authenticated(reply));control("recover-clock")
                     for fault in ["lookup-expire","lookup-late","lookup-interrupt"]:
-                        tx=begin();before=state();control(fault);reply=complete(tx)
+                        tx=begin(mutation="short-lived" if fault=="lookup-expire" else "valid");before=state();control(fault);reply=complete(tx)
                         check(fault+"-no-session",reply[0] in [401,503] and no_publication(reply) and state()["authenticated_sessions"]==before["authenticated_sessions"],reply[0]);control("recover-clock")
                     check("cancel-retains-interrupt-and-no-publication",state()["interrupt_observed"] and state()["handler_interrupt_left_set"] and state()["handler_cancel_no_publication"])
                     tx=begin();before=state();control("block-account")

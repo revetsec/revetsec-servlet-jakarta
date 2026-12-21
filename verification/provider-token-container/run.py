@@ -131,7 +131,7 @@ def main():
                 (base/"conf/server.xml").write_text(
                     f'<Server port="-1"><Service name="fixture"><Connector address="127.0.0.1" port="{port}"'
                     ' protocol="HTTP/1.1" scheme="https" secure="true" connectionTimeout="2000"'
-                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="16384"'
+                    ' disableUploadTimeout="false" connectionUploadTimeout="2000" maxHttpRequestHeaderSize="32768"'
                     ' maxHeaderCount="64" maxParameterCount="32" maxPostSize="70000" maxSwallowSize="70000"'
                     ' maxConnections="16" maxThreads="8" acceptCount="8"/><Engine name="fixture" defaultHost="localhost">'
                     '<Host name="localhost" appBase="webapps" autoDeploy="false" deployOnStartup="true" unpackWARs="false"/>'
@@ -232,9 +232,13 @@ def main():
                         check("google-wrong-tenant-refused", request("GET", "/account/other/alice", headers=[("Cookie",sid)])[0]==403)
                         check("google-wrong-owner-refused", request("GET", "/account/tenant/bob", headers=[("Cookie",sid)])[0]==403)
                         if first_google is None: first_google = sid
-                    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","wrong-presenter","wrong-domain","expired","signature","jku","unmapped"]:
+                    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","wrong-presenter","wrong-domain","expired","future-issued","signature","jku","unmapped"]:
                         started=begin("google"); before=state(); reply=completion("google",started,token("google",started,mode))
                         check("google-hostile-"+mode, reply[0]==(403 if mode=="unmapped" else 401) and state()["sessions"]==before["sessions"], reply[0])
+                    for provider in ["google","apple"]:
+                        for mode in ["host-clock-behind","host-clock-ahead"]:
+                            started=begin(provider);reply=completion(provider,started,token(provider,started,mode))
+                            check(provider+"-allowed-clock-difference-"+mode,reply[0]==200,reply[0])
                     check("token-directed-source-never-fetched",state()["attacker_fetches"]==0)
                     for bad in ["duplicate-origin","duplicate-cookie","duplicate-media","duplicate-form","empty-query","wrong-origin","malformed-utf8","encoded-path","header-count","header-value"]:
                         started=begin("google"); compact=token("google",started); before=state()
@@ -252,6 +256,20 @@ def main():
                         elif bad=="header-value": headers += [("X-Pad","x"*4097)]
                         reply=request("POST",path,body,headers)
                         check(bad+"-refused-before-provider-work",400<=reply[0]<500 and state()["lookups"]==before["lookups"] and state()["sessions"]==before["sessions"],reply[0])
+                    # Other applications on this host choose these cookies. They are neither judged nor trusted.
+                    unrelated=[("google-state",'g_state={"i_l":0,"i_ll":1765843200000}'),("comma","prefs=a,b"),("nameless","dark"),("repeated","theme=a; theme=b"),
+                        ("quoted",'note="a b"'),("non-ascii","city=Z\u00fcrich"),("near-miss","x__Host-provider-session=a; __Host-provider-session2=b"),("many","; ".join("c"+str(n)+"=v" for n in range(60))),("long","wide="+"x"*9000)]
+                    def filled(selected,total):return "w="+"x"*(total-len(selected)-4)+"; "+selected
+                    def google(compact,cookies):return request("POST","/google/complete",encoded({"credential":compact,"g_csrf_token":"TEST-ONLY-csrf"}),[*media,("Cookie",cookies)])
+                    for name,value in unrelated:
+                        started=begin("google");done=google(token("google",started),value+"; "+cookie(started,"__Host-provider-login")+"; g_csrf_token=TEST-ONLY-csrf")
+                        check("unrelated-cookie-"+name+"-google-completion",done[0]==200,done[0]);sid=cookie(done,"__Host-provider-session")
+                        check("unrelated-cookie-"+name+"-session",request("GET","/account/tenant/alice",headers=[("Cookie",sid+"; "+value)])[0]==200)
+                        csrf=data(request("GET","/session",headers=[("Cookie",sid)]))["csrf"];assert request("POST","/logout",encoded({"csrf":csrf}),[*media,*origin,("Cookie",sid)])[0]==200
+                    started=begin("google");compact=token("google",started);login=cookie(started,"__Host-provider-login");selected=login+"; g_csrf_token=TEST-ONLY-csrf";before=state()
+                    for name,value in [("repeated",login+"; "+selected),("repeated-csrf","g_csrf_token=other; "+selected),("over-limit",filled(selected,16385))]:
+                        reply=google(compact,value);check("selected-cookie-"+name+"-refused",reply[0]==400 and state()["lookups"]==before["lookups"] and state()["sessions"]==before["sessions"],reply[0])
+                    check("cookie-at-limit-completes-the-kept-attempt",google(compact,filled(selected,16384))[0]==200)
                     # Body-prefix mutant sees a valid form exactly at the cap; the original sees byte cap+1.
                     prefix=b"begin=1"+b"".join(b"&pad"+str(n).encode()+b"="+b"a"*8192 for n in range(1,4))+b"&pad4="
                     prefix+=b"a"*(32768-len(prefix)); assert len(prefix)==32768
@@ -288,7 +306,7 @@ def main():
                     check("apple-resource-authorized",request("GET","/native/account/tenant/alice",headers=bearer)[0]==200)
                     check("apple-provider-token-is-not-api-bearer",request("GET","/native/account/tenant/alice",headers=[("Authorization","Bearer "+native_token)])[0]==401)
                     check("apple-replay-refused",completion("apple",native_start,native_token)[0]==401)
-                    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","expired","signature","unmapped"]:
+                    for mode in ["wrong-issuer","wrong-audience","wrong-nonce","expired","future-issued","signature","unmapped"]:
                         started=begin("apple"); done=completion("apple",started,token("apple",started,mode))
                         check("apple-hostile-"+mode,done[0]==(403 if mode=="unmapped" else 401),done[0])
                     race=begin("apple"); compact=token("apple",race); before=state()

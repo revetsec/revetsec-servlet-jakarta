@@ -65,6 +65,8 @@ import java.util.function.LongSupplier;
 @SuppressWarnings("serial")
 public final class ServletResourceServerRecipe extends HttpServlet{
     private static final long serialVersionUID=1L;
+    /** The library's default allowance for clock differences between hosts. The validators and the checks here both use it. */
+    private static final Duration CLOCK_SKEW=Duration.ofSeconds(60);
     public record Configuration(@NonNull URI origin,@NonNull String servletPath,@NonNull String issuer,
             @NonNull URI audience,@NonNull URI backendAudience,@NonNull String introspectionClientId,@NonNull String acquisitionClientId){
         public Configuration{
@@ -111,7 +113,7 @@ public final class ServletResourceServerRecipe extends HttpServlet{
         var keys=RemoteJwksSource.withUri(jwksUri).clock(clock).requestTimeout(Duration.ofSeconds(1)).maximumKeys(8).maximumResponseBytes(65_536).maximumStaleness(Duration.ZERO).build();
         var validator=JwtAccessTokenValidator.withIssuer(config.issuer()).jwksSource(keys).expectedAudiences(Set.of(config.audience().toString()))
                 .allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).requiredClaims(Set.of("tenant","scope"))
-                .maximumTokenLength(8192).clockSkew(Duration.ZERO).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).clock(clock).build();
+                .maximumTokenLength(8192).clockSkew(CLOCK_SKEW).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).clock(clock).build();
         return new ServletResourceServerRecipe(config,validator,source(config,metadata,acquisitionSecret,clock),accounts,resources,backend,admission,clock,System::nanoTime);
     }
     /** Trusted startup opaque-introspection profile with fixed confidential client-secret Basic authentication. */
@@ -123,7 +125,7 @@ public final class ServletResourceServerRecipe extends HttpServlet{
                 .requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).build();
         var validator=TokenIntrospectionClient.withOAuthClient(client).introspectionEndpoint(metadata.getIntrospectionEndpoint().orElseThrow())
                 .expectedAudiences(Set.of(config.audience().toString())).requiredClaims(Set.of("exp","sub","client_id","tenant","scope"))
-                .maximumTokenLength(8192).clockSkew(Duration.ZERO).build();
+                .maximumTokenLength(8192).clockSkew(CLOCK_SKEW).build();
         return new ServletResourceServerRecipe(config,validator,source(config,metadata,acquisitionSecret,clock),accounts,resources,backend,admission,clock,System::nanoTime);
     }
     private static void startup(@NonNull Configuration config,@NonNull AuthorizationServerMetadata metadata){if(!"https".equals(URI.create(config.issuer()).getScheme())||!metadata.getIssuer().equals(config.issuer()))throw new IllegalArgumentException("Exact HTTPS issuer required");}
@@ -170,7 +172,7 @@ public final class ServletResourceServerRecipe extends HttpServlet{
                 if(!(checked instanceof AccessTokenValidationResult.Succeeded success))throw new Denied(503,null,null);
                 VerifiedAccessToken proof=success.getAccessToken();
                 if(!proof.getIssuer().equals(this.config.issuer())||!proof.getAudiences().equals(List.of(this.config.audience().toString()))
-                        ||proof.getExpiresAt().isEmpty()||!this.clock.instant().isBefore(proof.getExpiresAt().orElseThrow()))throw new Denied(401,BearerError.INVALID_TOKEN,scope);
+                        ||proof.getExpiresAt().isEmpty()||!this.clock.instant().minus(CLOCK_SKEW).isBefore(proof.getExpiresAt().orElseThrow()))throw new Denied(401,BearerError.INVALID_TOKEN,scope);
                 String subject=proof.getSubject().orElse(""),clientId=proof.getClientId().orElse("");
                 if(!identity(subject)||!identity(clientId)||!(proof.getClaims().getMembers().get("tenant") instanceof JsonString claim)||!claim.getValue().matches("[A-Za-z0-9_-]{1,64}"))throw new Denied(401,BearerError.INVALID_TOKEN,scope);
                 if(!proof.getScopes().contains(scope))throw new Denied(403,BearerError.INSUFFICIENT_SCOPE,scope);
@@ -202,7 +204,7 @@ public final class ServletResourceServerRecipe extends HttpServlet{
             send(response,request,denial.status,JsonObject.builder().put("error",denial.status>=500?"Temporarily unavailable":"Request denied").build(),challenge);
         }catch(Exception unavailable){send(response,request,503,JsonObject.builder().put("error","Temporarily unavailable").build(),null);}
     }
-    private void fresh(@NonNull VerifiedAccessToken proof,@NonNull String scope){if(!this.clock.instant().isBefore(proof.getExpiresAt().orElseThrow()))throw new Denied(401,BearerError.INVALID_TOKEN,scope);}
+    private void fresh(@NonNull VerifiedAccessToken proof,@NonNull String scope){if(!this.clock.instant().minus(CLOCK_SKEW).isBefore(proof.getExpiresAt().orElseThrow()))throw new Denied(401,BearerError.INVALID_TOKEN,scope);}
     private static final class Budget{
         final @NonNull LongSupplier time;final long end;
         Budget(@NonNull LongSupplier time){this.time=time;this.end=time.getAsLong()+Duration.ofSeconds(6).toNanos();}

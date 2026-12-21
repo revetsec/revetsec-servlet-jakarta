@@ -30,6 +30,7 @@ import org.jspecify.annotations.NonNull;
 import javax.annotation.concurrent.ThreadSafe;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -169,6 +170,6 @@ public final class ServletOAuthAuthorizationServer {
         }
         Map<String, List<String>> result = new LinkedHashMap<>();
         fields.forEach((name, values) -> result.put(name, List.copyOf(values)));
-        return result;
+        return Collections.unmodifiableMap(result);
     }
 }

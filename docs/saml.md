@@ -19,15 +19,15 @@ The generic `writePostForm(response, form, cspNonce)` also accepts core-prepared
 
 ## Real-container qualification
 
-[run.py](../verification/saml-container/run.py) compiles the paired private fixture for Java 17 and runs it on pinned Tomcat 11.0.27, bound only to `127.0.0.1`. It checks actual signed POST request and response callbacks, signature tampering before successful completion, replay rejection, exact prepared forms and headers, opaque RelayState, ACS separation, query pollution, physical header duplicates, duplicate/mixed message fields, invalid UTF-8, adapter body overflow and method mismatch. The fixture creates session references through core's public authentication API. This qualifies adapter transport; core's independent IdP interoperability tests provide protocol interoperability evidence.
+[run.py](../verification/saml-container/run.py) compiles the paired private fixture for Java 17 and runs it on pinned Tomcat 11.0.30, bound only to `127.0.0.1`. It checks actual signed POST request and response callbacks, signature tampering before successful completion, replay rejection, exact prepared forms and headers, opaque RelayState, ACS separation, query pollution, physical header duplicates, duplicate/mixed message fields, invalid UTF-8, adapter body overflow and method mismatch. The fixture creates session references through core's public authentication API. This qualifies adapter transport; core's independent IdP interoperability tests provide protocol interoperability evidence.
 
 The runner verifies the reviewed archive checksum in [runtime.json](../verification/saml-container/runtime.json), records source/JAR/runtime identities and check names, and removes its process and private instance on success or failure. It retains no credentials, bodies or runtime logs. The fixture routes and signing keys exist only in that private test instance.
 
 ```shell
 python3 verification/saml-container/run.py \
-  --tomcat-archive /private/tmp/apache-tomcat-11.0.27.tar.gz \
-  --core-jar ../revetsec/target/revetsec-1.0.0.jar \
-  --adapter-jar target/revetsec-servlet-jakarta-1.0.0.jar \
+  --tomcat-archive /private/tmp/apache-tomcat-11.0.30.tar.gz \
+  --core-jar ../revetsec/target/revetsec-1.2.0.jar \
+  --adapter-jar target/revetsec-servlet-jakarta-1.2.0.jar \
   --java-home "$JAVA_HOME" \
   --output /private/tmp/revetsec-post-logout-jakarta-evidence
 ```

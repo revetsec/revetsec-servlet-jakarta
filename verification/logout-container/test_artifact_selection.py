@@ -40,7 +40,7 @@ class ArtifactSelectionTests(unittest.TestCase):
                 path=root/(kind+".jar");path.write_bytes(("private invalid "+kind).encode())
                 arguments += ["--"+kind+"-jar",str(path),"--"+kind+"-sha256",supplied if selected==kind else hashlib.sha256(path.read_bytes()).hexdigest()]
             archive=root/"tomcat.tar.gz";archive.write_bytes(b"private invalid runtime")
-            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]:
+            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]:
                 path=root/name;path.parent.mkdir(parents=True);path.write_bytes(b"private placeholder")
             result=subprocess.run([sys.executable,str(Path(__file__).with_name("run.py")),*arguments,"--tomcat-archive",str(archive),"--java-home",str(root),"--annotations-repository",str(root),"--output",str(root/"evidence")],capture_output=True,text=True,timeout=5)
             self.assertEqual(2,result.returncode);self.assertIn(message,result.stderr);self.assertFalse((root/"evidence").exists())

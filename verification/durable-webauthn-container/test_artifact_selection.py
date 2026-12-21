@@ -28,7 +28,7 @@ class InputSelectionTests(unittest.TestCase):
             root=Path(temporary);files={name:root/(name+".jar")for name in ["core","adapter","store","pyranid","driver"]}
             for name,path in files.items():path.write_bytes(("private-placeholder-"+name).encode())
             archive=root/"runtime.tar.gz";archive.write_bytes(b"private-runtime");checker=root/"checker.jar";checker.write_bytes(b"private-annotation")
-            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]:
+            for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar","com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar","com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]:
                 p=root/name;p.parent.mkdir(parents=True);p.write_bytes(b"private-compile-only")
             pg=root/"reference";(pg/"src/main/java/example/pending").mkdir(parents=True);(pg/"webauthn-schema.sql").write_bytes(b"private-schema")
             for name in ["PostgresqlWebAuthnStore.java","WebAuthnPgScope.java","WebAuthnPgLocks.java","WebAuthnPgCapacity.java","WebAuthnPgTransactions.java"]:(pg/"src/main/java/example/pending"/name).write_bytes(b"private-source")

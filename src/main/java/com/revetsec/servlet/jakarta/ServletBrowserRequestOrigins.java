@@ -57,7 +57,8 @@ public final class ServletBrowserRequestOrigins {
                 valuesFor(request, "Sec-Fetch-Site"), valuesFor(request, "Origin"));
     }
 
-    private static @NonNull List<@NonNull String> valuesFor(@NonNull HttpServletRequest request,
+    /** The first two values: enough for core to refuse a duplicate. */
+    static @NonNull List<@NonNull String> valuesFor(@NonNull HttpServletRequest request,
             @NonNull String name) {
         Enumeration<String> source = request.getHeaders(name);
         if (source == null) throw new IllegalStateException("Servlet request headers are unavailable");

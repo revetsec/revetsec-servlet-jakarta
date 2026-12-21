@@ -51,12 +51,18 @@ path-parameter route aliases. Do not run a body-consuming filter, form mapper,
 `getParameter*` or Servlet cookie/session conversion before this recipe.
 
 The source retains header occurrences, even duplicates and case variants. It
-rejects more than 32 enumerated header names or occurrences, more than 8192 ASCII
-header characters, an individual value over 4096 characters, and malformed
-materialized fields. It reads at most **32769 bytes** to detect a body over the
-32768-byte cap, including chunked requests. A declared over-limit body is refused
-before a read. It never feeds a truncated prefix or a read failure to the common
-application. Query presence, including an empty `?`, is retained and refused.
+rejects more than 32 enumerated header names or occurrences, more than 8192
+ASCII header characters, an individual value over 4096 characters, and malformed
+materialized fields. The `Cookie` header has a separate limit of 16384
+characters, because it carries every cookie for the host; the container's own
+header limit applies first, and Tomcat's default is 8 KiB for all request
+headers. The browser routes ignore cookies that other applications set, whatever
+they contain, and refuse a second session or pending cookie. The native routes
+refuse any cookie. The source reads at most **32769 bytes** to detect a body
+over the 32768-byte cap, including chunked requests. A declared over-limit body
+is refused before a read. It never feeds a truncated prefix or a read failure to
+the common application. Query presence, including an empty `?`, is retained and
+refused.
 
 Configure the real edge/container's header limits, total body/read deadlines,
 connection/worker/queue limits and ambiguous-framing rejection. A Servlet cannot
@@ -96,8 +102,8 @@ Use a fresh private output directory:
 
 ```sh
 python3 verification/provider-token-container/calibrate.py \
-  --tomcat-archive /private/tmp/apache-tomcat-11.0.27.tar.gz \
-  --core-jar ../revetsec/target/revetsec-1.0.0.jar \
+  --tomcat-archive /private/tmp/apache-tomcat-11.0.30.tar.gz \
+  --core-jar ../revetsec/target/revetsec-1.2.0.jar \
   --core-sha256 '<exact lowercase SHA256 of the selected JAR>' \
   --java-home "$JAVA_HOME" \
   --output /private/tmp/revetsec-provider-jakarta-evidence
@@ -115,7 +121,7 @@ counts as detection. Live recipe/core/adapter sources are never planted.
 
 ## Evidence boundary
 
-The fixture runs pinned Tomcat 11.0.27 on an ephemeral loopback port with a
+The fixture runs pinned Tomcat 11.0.30 on an ephemeral loopback port with a
 private credential. Its fake trusted JWKS/signing keys, account policy, clock and
 nonce flows exercise actual public JWT/JWKS APIs and actual HTTP Servlet routing.
 The fixture's fixed `scheme=https, secure=true` connector represents trusted test

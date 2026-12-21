@@ -77,10 +77,10 @@ def main():
     schema=pg/"issuer-schema.sql"
     store_sources=sorted((pg/"src/main/java").rglob("*.java"))
     required_store_sources=[pg/"src/main/java/example/pending"/name for name in ["PostgresqlIssuerStore.java","IssuerPgScope.java","IssuerPgLocks.java","IssuerPgCapacity.java","IssuerPgTransactions.java"]]
-    image="sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a"
+    image="sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     new_sources=[args.servlet_source or fixture/"DurableIssuerServlet.java",args.fixture_source or fixture/"DurableIssuerFixture.java"]
     sources=[*recipes,*new_sources]
     selected={"CORE":(args.core_jar,args.core_sha256),"ADAPTER":(args.adapter_jar,args.adapter_sha256),"STORE":(args.store_jar,args.store_sha256),"PYRANID":(args.pyranid_jar,args.pyranid_sha256),"DRIVER":(args.driver_jar,args.driver_sha256)}
@@ -113,7 +113,7 @@ def main():
     def snapshot(label):
         raw=sql("SELECT coalesce(json_agg(row_to_json(x)ORDER BY storage_key),'[]')FROM(SELECT storage_key,kind,version,retain_seconds,retain_nanos,encode(sha256(convert_to(sealed_form,'UTF8')),'hex') AS form_sha256 FROM issuer_store_entry WHERE namespace='servlet_issuer')x;")
         rows=json.loads(raw);quotas=json.loads(sql("SELECT json_agg(row_to_json(x)ORDER BY bucket) FROM(SELECT bucket,allocation_generation,entry_limit,used_entries,used_bytes,byte_limit FROM issuer_store_escrow WHERE namespace='"+identity("issuer-physical/servlet_issuer")+"')x;"));assert len(quotas)==256,"all256escrows-observed"
-        counts={kind:sum(r["kind"]==kind for r in rows)for kind in ["ISSUER_STATE","SUBJECT_STATE","INTERACTION","CODE","GRANT","ACCESS_TOKEN","REFRESH_TOKEN"]};usage=[0]*256
+        counts={kind:sum(r["kind"]==kind for r in rows)for kind in ["ISSUER_STATE","SUBJECT_STATE","INTERACTION","CODE","GRANT","ACCESS_TOKEN","REFRESH_TOKEN","CONSUMED_ASSERTION","CLIENT_ACCESS_TOKEN"]};usage=[0]*256
         for row in rows:usage[hashlib.sha256(row["storage_key"].encode()).digest()[0]]+=1
         assert all(q["used_entries"]==usage[q["bucket"]]and q["used_bytes"]==0 for q in quotas),"independent-all256quota-accounting"
         value={"label":label,"rows":rows,"quotas":quotas,"counts":counts,"stateSha256":hashlib.sha256((raw+json.dumps(quotas,sort_keys=True)).encode()).hexdigest()};receipt["databaseSnapshots"].append(value);return value
@@ -140,7 +140,11 @@ def main():
                 # The unpublished normal store JAR has manifest Class-Path entries. Supply exact
                 # links for javac only; runtime WAR has only the five explicitly selected JARs.
                 compile_inputs=instance/"compile-inputs";compile_inputs.mkdir();compile_store=compile_inputs/"store.jar";shutil.copyfile(args.store_jar,compile_store);links=compile_inputs/"lib";links.mkdir()
-                for name,p in [("revetsec-1.0.0.jar",args.core_jar),("pyranid-4.9.0.jar",args.pyranid_jar),("postgresql-42.7.14.jar",args.driver_jar),("checker-qual-3.55.1.jar",args.checker_qual_jar)]:shutil.copyfile(p,links/name)
+                for name, source in [("revetsec-1.2.0.jar", args.core_jar),
+                                     ("pyranid-4.10.1.jar", args.pyranid_jar),
+                                     ("postgresql-42.7.15.jar", args.driver_jar),
+                                     ("checker-qual-3.55.1.jar", args.checker_qual_jar)]:
+                    shutil.copyfile(source, links / name)
                 classpath=os.pathsep.join(map(str,[args.core_jar,args.adapter_jar,compile_store,args.pyranid_jar,args.driver_jar,home/"lib/servlet-api.jar",*annotations]))
                 command = [str(args.java_home/"bin/javac"), "--release", "17", "-proc:none", "-Xlint:all", "-Werror",
                            "-cp", classpath, "-d", str(classes), *map(str, sources)]

@@ -65,7 +65,7 @@ def main():
     recipe = args.recipe_source or repo/"docs/ServletScimDirectoryRecipe.java"
     annotations = [args.annotations_repository/"org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar",
                    args.annotations_repository/"com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
-                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]
+                   args.annotations_repository/"com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]
     sources = [recipe, fixture/"ScimDirectoryServlet.java", fixture/"ScimDirectoryFixture.java"]
     auditor = repo/"verification/nullability/NullabilityAudit.java"
     for item in [args.tomcat_archive, args.core_jar, args.adapter_jar, *annotations, *sources, auditor, pins_path]:
@@ -261,6 +261,8 @@ def main():
                                 check('key-outage-fresh-process-only-one-initial-flight',before['key_requests']==1,before['key_requests']);control('keys-outage');reply=get(alice_path)
                                 check('actual-key-endpoint-outage-no-protected-read-or-fallback',reply[0]==503 and state()['key_requests']==before['key_requests']+1 and state()['reads']==before['reads'] and state()['writes']==before['writes'],reply[0])
                             else:
+                                if args.scenario=='expiry-read':
+                                    control('effect/before-publish/nearly-expire');reply=get(alice_path);check('within-clock-allowance-read-succeeds',reply[0]==200,reply[0]);before=state()
                                 stage='validated' if args.scenario=='rollback' else 'before-publish';control('effect/'+stage+'/'+('rollback' if args.scenario=='rollback' else 'expire'))
                                 reply=get(alice_path) if args.scenario=='expiry-read' else update(alice_path,replace('password','Replacement-S4-password'),alice_version)
                                 check(args.scenario+'-exact-final-freshness-no-publication',unchanged(before,reply,401) and b'"userName"' not in reply[2] and b'"Resources"' not in reply[2] and state()['borrowed_password_cleared'],reply[0])
@@ -343,6 +345,8 @@ def main():
                                     ('insecure-carrier',[('Authorization','Bearer '+tokens['adminA']),('X-Fixture-Carrier','insecure')],alice_path,400)]:
                                 before=state();reply=request('GET',path,headers=fields)
                                 check('raw-admission-'+name,unchanged(before,reply,status) and state()['admissions']==before['admissions'] and state()['key_requests']==before['key_requests'] and state()['reads']==before['reads'],reply[0])
+                            for mode in ['host-clock-behind','host-clock-ahead']:
+                                reply=api('GET',alice_path,token_override=token('adminA',mode));check('allowed-clock-difference-'+mode,reply[0]==200,reply[0])
                             for mode,status in [('wrong-key',401),('wrong-issuer',401),('wrong-audience',401),('expired',401),('future',401),('unmapped',401),('missing-client',401),('missing-tenant',401),('wrong-tenant',403),('no-scope',403),('wrong-type',401)]:
                                 invalid=token('adminA',mode);before=state();reply=api('GET',alice_path,token_override=invalid)
                                 check('actual-signed-token-profile-'+mode,unchanged(before,reply,status) and state()['reads']==before['reads'],reply[0])

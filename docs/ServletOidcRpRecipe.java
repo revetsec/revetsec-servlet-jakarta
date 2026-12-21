@@ -77,6 +77,10 @@ public final class ServletOidcRpRecipe extends HttpServlet {
     private static final long SESSION_NANOS=Duration.ofMinutes(30).toNanos(),PENDING_NANOS=Duration.ofMinutes(5).toNanos();
     private static final int MAXIMUM_ENTRIES=128;
     private static final long MAXIMUM_BYTES=65_536;
+    /** A browser sends every cookie for the host in one field, so it has its own budget apart from the other headers. */
+    private static final int COOKIE_LIMIT=16_384;
+    /** The library's default allowance for clock differences between hosts. The client and the checks here both use it. */
+    private static final Duration CLOCK_SKEW=Duration.ofSeconds(60);
     public record Configuration(@NonNull URI origin,@NonNull URI callback,@NonNull String issuer,@NonNull String clientId){
         public Configuration{
             Objects.requireNonNull(origin);Objects.requireNonNull(callback);Objects.requireNonNull(issuer);Objects.requireNonNull(clientId);
@@ -119,9 +123,11 @@ public final class ServletOidcRpRecipe extends HttpServlet {
             @NonNull ClientAuthentication authentication,@NonNull Accounts accounts,@NonNull Admission admission){
         if(!"https".equals(URI.create(config.issuer()).getScheme())||!metadata.getIssuer().equals(config.issuer()))throw new IllegalArgumentException("Exact configured issuer required");
         Clock clock=Clock.systemUTC();
+        // Every login sends a fresh S256 challenge, and the provider should enforce it. Several large providers do so
+        // without listing it in their metadata, so this recipe does not use requirePkceAdvertised(true).
         OidcClient client=OidcClient.withProviderMetadata(metadata).clientId(config.clientId()).redirectUri(config.callback())
                 .clientAuthentication(authentication).scopes(Set.of("openid")).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.RS256))
-                .issuerParameterPolicy(IssuerParameterPolicy.REQUIRED).requirePkceAdvertised(true).clockSkew(Duration.ZERO)
+                .issuerParameterPolicy(IssuerParameterPolicy.REQUIRED).clockSkew(CLOCK_SKEW)
                 .pendingAuthorizationLifetime(Duration.ofMinutes(5)).maximumIdTokenAge(Duration.ofMinutes(5))
                 .requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).clock(clock)
                 .jwksSource(RemoteJwksSource.withUri(metadata.getJwksUri()).clock(clock).requestTimeout(Duration.ofSeconds(1))
@@ -152,7 +158,11 @@ public final class ServletOidcRpRecipe extends HttpServlet {
                 if(!(parsed instanceof ServletOAuthCallbackResult.Succeeded read))throw new Denied(parsed instanceof ServletOAuthCallbackResult.TooLarge?413:400);
                 List<String> origin=headers.getOrDefault("origin",List.of());
                 URI issuer=URI.create(this.config.issuer());String providerOrigin=issuer.getScheme()+"://"+issuer.getRawAuthority();
-                if(!origin.isEmpty()&&!origin.equals(List.of(providerOrigin)))throw new Denied(403);
+                // A provider page with Referrer-Policy: no-referrer, Keycloak's default, posts its form with the literal
+                // Origin "null". Accept that one value for this form only. It grants no trust: state, the pending cookie,
+                // the nonce and the code exchange still bind the login to this browser.
+                boolean opaqueForm=request.getMethod().equals("POST")&&origin.equals(List.of("null"));
+                if(!origin.isEmpty()&&!opaqueForm&&!origin.equals(List.of(providerOrigin)))throw new Denied(403);
                 String cookie=cookie(headers,PENDING_COOKIE);
                 if(cookie==null||!cookie.matches("[A-Za-z0-9_-]{43}\\.[A-Za-z0-9_-]{43}"))throw new Denied(401);
                 Session old=session(headers,true);String id=cookie.substring(0,43),binding=cookie.substring(44);
@@ -165,6 +175,9 @@ public final class ServletOidcRpRecipe extends HttpServlet {
                         if(value!=null&&!value.claimed&&!value.live(this.clock.instant(),this.nanoTime.getAsLong())){discard(value);value=null;}
                         if(value==null||value.claimed||!value.ready||value.old!=old||!same(value.binding.toSecretString(),binding)
                                 ||!value.live(this.clock.instant(),this.nanoTime.getAsLong())||!current(old))throw new Denied(401);
+                        // A late callback of a replaced attempt arrives with the newer attempt's cookie. Refuse it here, or it
+                        // would use up the newer attempt. This only selects the flow; the client still checks the state.
+                        if(!read.getResponse().getPerFlowCookieName().equals(Optional.ofNullable(value.flow)))throw new Denied(400);
                         value.claimed=true;selected=value;trustedBinding=value.binding;clear=true;
                     }
                     budget.beforeCore();
@@ -181,10 +194,10 @@ public final class ServletOidcRpRecipe extends HttpServlet {
                     synchronized(this.sessions){
                         Instant now=this.clock.instant();
                         if(this.attempts.get(id)!=selected||!selected.live(now,this.nanoTime.getAsLong())||!current(old)
-                                ||now.isBefore(authentication.getIdToken().getClaims().getIssuedAt().orElseThrow())
-                                ||!now.isBefore(authentication.getIdToken().getClaims().getExpiresAt().orElseThrow())
-                                ||now.isBefore(authentication.getAuthenticationTime().orElseThrow())
-                                ||now.isAfter(authentication.getAuthenticationTime().orElseThrow().plusSeconds(300)))throw new Denied(401);
+                                ||now.plus(CLOCK_SKEW).isBefore(authentication.getIdToken().getClaims().getIssuedAt().orElseThrow())
+                                ||!now.minus(CLOCK_SKEW).isBefore(authentication.getIdToken().getClaims().getExpiresAt().orElseThrow())
+                                ||now.plus(CLOCK_SKEW).isBefore(authentication.getAuthenticationTime().orElseThrow())
+                                ||now.minus(CLOCK_SKEW).isAfter(authentication.getAuthenticationTime().orElseThrow().plusSeconds(300)))throw new Denied(401);
                         long released=selected.charge+old.charge();
                         if(replacement.charge()>MAXIMUM_BYTES-(this.bytes-released)||this.sessions.containsKey(replacement.id))throw new Denied(503);
                         budget.check();discard(selected);this.sessions.remove(old.id);this.bytes-=old.charge();
@@ -254,7 +267,10 @@ public final class ServletOidcRpRecipe extends HttpServlet {
             Attempt attempt=null;
             try{
                 synchronized(this.sessions){
-                    cleanup();if(!current(selected)||selected.account!=null||selected.pendingId!=null)throw new Denied(409);
+                    cleanup();if(!current(selected)||selected.account!=null)throw new Denied(409);
+                    // The user may have pressed Back at the provider. Only a callback that is already running blocks a new login.
+                    Attempt earlier=selected.pendingId==null?null:this.attempts.get(selected.pendingId);
+                    if(earlier!=null){if(earlier.claimed)throw new Denied(409);discard(earlier);}
                     Attempt prepared=new Attempt(token(),BrowserBinding.fresh(),selected,this.clock.instant(),this.nanoTime.getAsLong()+PENDING_NANOS);
                     if(this.attempts.size()>=MAXIMUM_ENTRIES||prepared.charge+43>MAXIMUM_BYTES-this.bytes||this.attempts.containsKey(prepared.id))throw new Denied(503);
                     budget.check();selected.pendingId=prepared.id;this.bytes+=43;this.attempts.put(prepared.id,prepared);this.bytes+=prepared.charge;attempt=prepared;
@@ -262,7 +278,7 @@ public final class ServletOidcRpRecipe extends HttpServlet {
                 budget.beforeCore();
                 AuthorizationRedirect redirect=this.client.beginAuthentication(OidcAuthenticationOptions.builder().responseMode(mode).maxAge(Duration.ofMinutes(5)).prompt("login").build());
                 if(redirect.getPendingAuthorization().saveToResult(this.pending,attempt.binding,budget.remaining())!=PendingAuthorizationSaveResult.SAVED)throw new Denied(503);
-                synchronized(this.sessions){if(this.attempts.get(attempt.id)!=attempt||!current(selected)||!attempt.live(this.clock.instant(),this.nanoTime.getAsLong()))throw new Denied(401);budget.check();attempt.ready=true;}
+                synchronized(this.sessions){if(this.attempts.get(attempt.id)!=attempt||!current(selected)||!attempt.live(this.clock.instant(),this.nanoTime.getAsLong()))throw new Denied(401);budget.check();attempt.flow=redirect.getPerFlowCookieName();attempt.ready=true;}
                 response.addHeader("Set-Cookie",pendingCookie(attempt.id+'.'+attempt.binding.toSecretString(),300));
                 ServletOAuth.writeRedirect(response,redirect.getAuthorizationUri());return;
             }finally{
@@ -308,7 +324,7 @@ public final class ServletOidcRpRecipe extends HttpServlet {
         boolean live(@NonNull Instant now,long elapsed){return !now.isBefore(this.created)&&now.isBefore(this.created.plusSeconds(1800))&&this.expires-elapsed>0;}
     }
     private static final class Attempt{
-        final @NonNull String id;final @NonNull BrowserBinding binding;final @NonNull Session old;final @NonNull Instant created;final long expires,charge;boolean ready,claimed;
+        final @NonNull String id;final @NonNull BrowserBinding binding;final @NonNull Session old;final @NonNull Instant created;final long expires,charge;@Nullable String flow;boolean ready,claimed;
         Attempt(@NonNull String id,@NonNull BrowserBinding binding,@NonNull Session old,@NonNull Instant created,long expires){this.id=id;this.binding=binding;this.old=old;this.created=created;this.expires=expires;this.charge=86+old.charge()+43;}
         boolean live(@NonNull Instant now,long elapsed){return !now.isBefore(this.created)&&now.isBefore(this.created.plusSeconds(300))&&this.expires-elapsed>0;}
     }
@@ -321,20 +337,24 @@ public final class ServletOidcRpRecipe extends HttpServlet {
     }
     private static final class Denied extends RuntimeException{private static final long serialVersionUID=1L;final int status;Denied(int status){super("Request denied");this.status=status;}}
     private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers(@NonNull HttpServletRequest request){
-        Enumeration<String> names=request.getHeaderNames();if(names==null)throw new Denied(400);Map<String,List<String>> result=new LinkedHashMap<>();int count=0,occurrences=0;long bytes=0;
+        Enumeration<String> names=request.getHeaderNames();if(names==null)throw new Denied(400);Map<String,List<String>> result=new LinkedHashMap<>();int count=0,occurrences=0;long bytes=0,cookies=0;
         while(names.hasMoreElements()){
             if(++count>32)throw new Denied(400);String name=names.nextElement();if(name==null||!name.matches("[A-Za-z0-9-]{1,64}"))throw new Denied(400);
-            Enumeration<String> values=request.getHeaders(name);if(values==null)throw new Denied(400);List<String> copy=new ArrayList<>();
-            while(values.hasMoreElements()){if(++occurrences>32)throw new Denied(400);String value=values.nextElement();if(value==null||value.length()>4096||!ascii(value))throw new Denied(400);bytes+=name.length()+value.length();if(bytes>8192)throw new Denied(400);copy.add(value);}
+            Enumeration<String> values=request.getHeaders(name);if(values==null)throw new Denied(400);List<String> copy=new ArrayList<>();boolean cookie=name.equalsIgnoreCase("cookie");
+            while(values.hasMoreElements()){if(++occurrences>32)throw new Denied(400);String value=values.nextElement();if(value==null||value.length()>(cookie?COOKIE_LIMIT:4096)||!(cookie?cookieText(value):ascii(value)))throw new Denied(400);if(cookie)cookies+=value.length();else bytes+=name.length()+value.length();if(bytes>8192||cookies>COOKIE_LIMIT)throw new Denied(400);copy.add(value);}
             if(copy.isEmpty()||result.putIfAbsent(name.toLowerCase(java.util.Locale.ROOT),List.copyOf(copy))!=null)throw new Denied(400);
         }return Map.copyOf(result);
     }
     private static @NonNull String one(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> values,@NonNull String name){List<String> found=values.getOrDefault(name,List.of());if(found.size()!=1)throw new Denied(400);return found.get(0);}
+    // Other applications on this host choose the remaining cookies, such as the JSON in Google's g_state. They carry
+    // no authority here, so check only the named one. Remove only the separator's spaces and tabs: trimming other
+    // characters could turn another cookie into this one.
     private static @Nullable String cookie(@NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers,@NonNull String name){
-        String found=null;for(String line:headers.getOrDefault("cookie",List.of()))for(String raw:line.split(";",-1)){String pair=raw.stripLeading();int split=pair.indexOf('=');if(split<1)throw new Denied(400);if(pair.substring(0,split).equals(name)){String value=pair.substring(split+1);if(found!=null||value.length()>256||!value.matches("[A-Za-z0-9_.-]*"))throw new Denied(400);found=value;}}
+        String found=null;for(String line:headers.getOrDefault("cookie",List.of()))for(String pair:line.split(";[ \t]*",-1)){if(pair.startsWith(name+'=')){String value=pair.substring(name.length()+1);if(found!=null||value.length()>256||!value.matches("[A-Za-z0-9_.-]*"))throw new Denied(400);found=value;}}
         return found;
     }
     private static boolean ascii(@NonNull String value){return value.chars().allMatch(c->c>=0x20&&c<=0x7e);}
+    private static boolean cookieText(@NonNull String value){return value.chars().allMatch(c->c=='\t'||c>=0x20&&c!=0x7f);}
     private static boolean same(@NonNull String expected,@NonNull String actual){return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),actual.getBytes(StandardCharsets.US_ASCII));}
     private @NonNull String token(){byte[] bytes=new byte[32];this.random.nextBytes(bytes);return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);}
     private static @NonNull String pendingCookie(@NonNull String value,int age){return PENDING_COOKIE+'='+value+"; Path=/; Secure; HttpOnly; SameSite=None; Max-Age="+age;}

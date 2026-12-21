@@ -116,10 +116,10 @@ public final class ResourceServerFixture implements AutoCloseable{
         var introClient=OAuthClient.withAuthorizationServerMetadata(metadata).clientId(INTRO_ID).clientAuthentication(ClientAuthentication.fromClientSecretBasic(INTRO_SECRET))
                 .clock(this.clock).allowInsecureLoopback(true).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).build();
         var introspection=TokenIntrospectionClient.withOAuthClient(introClient).introspectionEndpoint(uri("/introspect")).expectedAudiences(Set.of(AUDIENCE.toString()))
-                .requiredClaims(Set.of("exp","sub","client_id","tenant","scope")).maximumTokenLength(8192).clockSkew(Duration.ZERO).build();
+                .requiredClaims(Set.of("exp","sub","client_id","tenant","scope")).maximumTokenLength(8192).build();
         var keySource=RemoteJwksSource.withUri(uri("/jwks")).allowInsecureLoopback(true).clock(this.clock).requestTimeout(Duration.ofSeconds(1)).maximumStaleness(Duration.ZERO).maximumKeys(8).maximumResponseBytes(65_536).build();
         var jwtValidator=JwtAccessTokenValidator.withIssuer(this.issuer).jwksSource(keySource).expectedAudiences(Set.of(AUDIENCE.toString())).allowedAlgorithms(Set.of(JwsAlgorithm.RS256))
-                .requiredClaims(Set.of("tenant","scope")).maximumTokenLength(8192).clockSkew(Duration.ZERO).clock(this.clock).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).build();
+                .requiredClaims(Set.of("tenant","scope")).maximumTokenLength(8192).clock(this.clock).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).build();
         var ccClient=OAuthClient.withAuthorizationServerMetadata(metadata).clientId(CC_ID).clientAuthentication(ClientAuthentication.fromClientSecretBasic(CC_SECRET))
                 .clock(this.clock).allowInsecureLoopback(true).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).build();
         ClientCredentialsTokenSource source=ClientCredentialsTokenSource.withClient(ccClient).scopes(Set.of("backend:read")).resources(List.of(BACKEND_AUDIENCE)).build();
@@ -159,9 +159,11 @@ public final class ResourceServerFixture implements AutoCloseable{
             case "wrong-issuer"->claims.put("iss",JsonString.fromValue("https://attacker.invalid"));
             case "wrong-audience"->claims.put("aud",JsonString.fromValue("https://attacker.invalid"));
             case "multi-audience"->claims.put("aud",JsonArray.fromElements(List.of(JsonString.fromValue(AUDIENCE.toString()),JsonString.fromValue("https://other.invalid"))));
-            case "expired"->claims.put("exp",JsonNumber.fromValue(this.clock.instant().getEpochSecond()));
-            case "edge-expiry"->claims.put("exp",JsonNumber.fromValue(this.clock.instant().plusSeconds(1).getEpochSecond()));
-            case "future-issued"->claims.put("iat",JsonNumber.fromValue(this.clock.instant().plusSeconds(1).getEpochSecond()));
+            // The validators and the recipe allow 60 seconds of clock difference in either direction.
+            case "expired"->times(claims,-180,-60);
+            case "edge-expiry","host-clock-ahead"->times(claims,-180,-59);
+            case "future-issued"->times(claims,61,181);
+            case "host-clock-behind"->times(claims,60,180);
             case "wrong-scope"->claims.put("scope",JsonString.fromValue("unrelated"));
             case "read-only"->claims.put("scope",JsonString.fromValue("accounts:read"));
             case "missing-tenant"->claims.remove("tenant");
@@ -200,6 +202,7 @@ public final class ResourceServerFixture implements AutoCloseable{
             case "lookup-late"->this.action.set("late");
             case "lookup-interrupt"->this.action.set("interrupt");
             case "lookup-expire"->this.action.set("expire");
+            case "lookup-nearly-expire"->this.action.set("nearly-expire");
             case "block-account"->this.block.set(new Block("account"));
             case "block-policy"->this.block.set(new Block("policy"));
             case "block-data"->this.block.set(new Block("data"));
@@ -222,7 +225,7 @@ public final class ResourceServerFixture implements AutoCloseable{
     }
     boolean takeInjectedInterrupt(){return this.injectedInterrupt.getAndSet(false);}
     void recordInterrupt(boolean leftSet,boolean withheld){this.interruptLeftSet.set(leftSet);this.interruptWithheld.set(withheld);this.interruptObserved.set(true);}
-    private void act(){switch(this.action.getAndSet("normal")){case "late"->this.offset.addAndGet(Duration.ofSeconds(6).toNanos());case "expire"->this.clock.advance(121);case "interrupt"->{this.injectedInterrupt.set(true);Thread.currentThread().interrupt();}default->{}}}
+    private void act(){switch(this.action.getAndSet("normal")){case "late"->this.offset.addAndGet(Duration.ofSeconds(6).toNanos());case "expire"->this.clock.advance(180);case "nearly-expire"->this.clock.advance(179);case "interrupt"->{this.injectedInterrupt.set(true);Thread.currentThread().interrupt();}default->{}}}
     private void keys(@NonNull HttpExchange exchange)throws IOException{this.keyCalls.incrementAndGet();pause("keys");exchange.getResponseHeaders().set("Date",DateTimeFormatter.RFC_1123_DATE_TIME.format(this.clock.instant().atZone(ZoneOffset.UTC)));reply(exchange,this.keyStatus,"application/json",jwks());}
     private void introspect(@NonNull HttpExchange exchange)throws IOException{
         this.introspectionCalls.incrementAndGet();pause("introspection");
@@ -259,6 +262,7 @@ public final class ResourceServerFixture implements AutoCloseable{
         this.backendAuthorized.incrementAndGet();pause("backend");act();reply(exchange,200,"text/plain; charset=UTF-8",value);
     }
     private boolean basic(@NonNull HttpExchange exchange,@NonNull String id,@NonNull String secret){List<String> values=exchange.getRequestHeaders().getOrDefault("Authorization",List.of());String expected="Basic "+Base64.getEncoder().encodeToString((URLEncoder.encode(id,StandardCharsets.UTF_8)+':'+URLEncoder.encode(secret,StandardCharsets.UTF_8)).getBytes(StandardCharsets.US_ASCII));boolean valid=values.size()==1&&MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),values.get(0).getBytes(StandardCharsets.US_ASCII));if(valid)this.basicChecks.incrementAndGet();return valid;}
+    private void times(@NonNull Map<@NonNull String,@NonNull JsonValue> claims,long issued,long expires){Instant now=this.clock.instant();claims.put("iat",JsonNumber.fromValue(now.plusSeconds(issued).getEpochSecond()));claims.put("exp",JsonNumber.fromValue(now.plusSeconds(expires).getEpochSecond()));}
     private @NonNull Map<@NonNull String,@NonNull JsonValue> claims(@NonNull String client,@NonNull String subject,@NonNull String audience,@NonNull String scope,@NonNull String tenant){Instant now=this.clock.instant();return new LinkedHashMap<>(JsonObject.builder().put("iss",this.issuer).put("aud",audience).put("sub",subject).put("client_id",client).put("jti",token()).put("iat",now.getEpochSecond()).put("exp",now.plusSeconds(120).getEpochSecond()).put("scope",scope).put("tenant",tenant).build().getMembers());}
     private static @NonNull Map<@NonNull String,@NonNull String> form(@NonNull HttpExchange exchange)throws IOException{byte[] bytes=exchange.getRequestBody().readNBytes(16_385);if(bytes.length>16_384)throw new IllegalArgumentException("Fixture form overflow");String text=new String(bytes,StandardCharsets.US_ASCII);String[] pieces=text.split("&",-1);if(pieces.length>8)throw new IllegalArgumentException("Fixture form fields");Map<String,String> fields=new LinkedHashMap<>();for(String piece:pieces){int at=piece.indexOf('=');if(at<1)throw new IllegalArgumentException("Invalid field");String name=URLDecoder.decode(piece.substring(0,at),StandardCharsets.UTF_8),value=URLDecoder.decode(piece.substring(at+1),StandardCharsets.UTF_8);if(fields.putIfAbsent(name,value)!=null)throw new IllegalArgumentException("Duplicate field");}return fields;}
     private static @NonNull String required(@NonNull Map<@NonNull String,@NonNull String> values,@NonNull String name){String value=values.get(name);if(value==null||value.isEmpty())throw new IllegalArgumentException("Missing fixture field");return value;}

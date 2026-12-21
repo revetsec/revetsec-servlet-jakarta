@@ -26,15 +26,15 @@ Set corresponding trusted-edge and container allocation/time limits. The paired 
 
 [run.py](../verification/scim-container/run.py) compiles the paired example for Java 17, deploys it in a private Tomcat instance bound to `127.0.0.1`, and tests actual User and Group create/GET/PUT/PATCH/delete flows. It also tests Group membership, explicit PATCH projection, no-op versions, late-operation atomic rejection, 304/412, untouched query multiplicity, physical Content-Type duplicates, malformed UTF-8, body overflow and authentication rejection. This is transport and example qualification, not independent-client interoperability or durable database qualification.
 
-[runtime.json](../verification/scim-container/runtime.json) pins Tomcat 11.0.27 under Apache-2.0 with the official SHA-512 archive digest and the release and advisory sources it was checked against. The runner verifies the digest before extraction, records exact source/JAR/runtime identities and bounded check names, and removes its process and private instance after success or failure. It retains no credentials, bodies or runtime logs. Refresh reviewed pins explicitly; never replace the checksum with a downloaded unchecked value.
+[runtime.json](../verification/scim-container/runtime.json) pins Tomcat 11.0.30 under Apache-2.0 with the official SHA-512 archive digest and the release and advisory sources it was checked against. The runner verifies the digest before extraction, records exact source/JAR/runtime identities and bounded check names, and removes its process and private instance after success or failure. It retains no credentials, bodies or runtime logs. Refresh reviewed pins explicitly; never replace the checksum with a downloaded unchecked value.
 
 Build core and the adapter first, then run with the exact built artifacts:
 
 ```shell
 python3 verification/scim-container/run.py \
-  --tomcat-archive /private/tmp/apache-tomcat-11.0.27.tar.gz \
-  --core-jar ../revetsec/target/revetsec-1.0.0.jar \
-  --adapter-jar target/revetsec-servlet-jakarta-1.0.0.jar \
+  --tomcat-archive /private/tmp/apache-tomcat-11.0.30.tar.gz \
+  --core-jar ../revetsec/target/revetsec-1.2.0.jar \
+  --adapter-jar target/revetsec-servlet-jakarta-1.2.0.jar \
   --java-home "$JAVA_HOME" \
   --output /private/tmp/revetsec-scim-jakarta-evidence
 ```

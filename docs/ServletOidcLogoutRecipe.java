@@ -30,6 +30,7 @@ import java.util.*;
 public final class ServletOidcLogoutRecipe extends HttpServlet {
     private static final long serialVersionUID=1L;
     private static final int MAXIMUM_BODY=4096;
+    private static final int COOKIE_LIMIT=16_384;
     /**
      * A required startup declaration from the deployment owner, not transport verification.
      * Qualify the actual connector/edge; do not infer these properties from Servlet accessors.
@@ -68,15 +69,18 @@ public final class ServletOidcLogoutRecipe extends HttpServlet {
     private static final class CarrierRefusal extends RuntimeException{private static final long serialVersionUID=1L;final int status;CarrierRefusal(int status){super("Carrier refused");this.status=status;}}
     private static @NonNull Map<@NonNull String,@NonNull List<@NonNull String>> headers(@NonNull HttpServletRequest request){
         Enumeration<String> names=request.getHeaderNames();if(names==null)throw new IllegalArgumentException("Raw headers unavailable");
-        Map<String,List<String>> result=new LinkedHashMap<>();int count=0,occurrences=0;long bytes=0;
+        Map<String,List<String>> result=new LinkedHashMap<>();int count=0,occurrences=0;long bytes=0,cookies=0;
         while(names.hasMoreElements()){
             if(++count>32)throw new IllegalArgumentException("Header budget exceeded");String name=names.nextElement();
             if(name==null||!name.matches("[A-Za-z0-9-]{1,64}"))throw new IllegalArgumentException("Header budget exceeded");
             Enumeration<String> values=request.getHeaders(name);if(values==null)throw new IllegalArgumentException("Raw headers unavailable");List<String> copy=new ArrayList<>();
+            // The same limits as LocalFirstLogout.Request. Cookie holds every cookie for the host, so it has its own budget.
+            boolean cookie=name.equalsIgnoreCase("cookie");
             while(values.hasMoreElements()){
                 if(++occurrences>32)throw new IllegalArgumentException("Header budget exceeded");String value=values.nextElement();
-                if(value==null||value.length()>4096||!value.chars().allMatch(c->c>=0x20&&c<=0x7e))throw new IllegalArgumentException("Header budget exceeded");
-                bytes+=name.length()+value.length();if(bytes>8192)throw new IllegalArgumentException("Header budget exceeded");copy.add(value);
+                if(value==null||value.length()>(cookie?COOKIE_LIMIT:4096)||!value.chars().allMatch(c->cookie?c=='\t'||c>=0x20&&c!=0x7f:c>=0x20&&c<=0x7e))throw new IllegalArgumentException("Header budget exceeded");
+                if(cookie)cookies+=value.length();else bytes+=name.length()+value.length();
+                if(bytes>8192||cookies>COOKIE_LIMIT)throw new IllegalArgumentException("Header budget exceeded");copy.add(value);
             }
             if(copy.isEmpty()||result.putIfAbsent(name.toLowerCase(Locale.ROOT),List.copyOf(copy))!=null)throw new IllegalArgumentException("Ambiguous headers");
         }

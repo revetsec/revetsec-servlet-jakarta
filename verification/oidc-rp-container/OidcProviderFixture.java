@@ -89,7 +89,7 @@ public final class OidcProviderFixture implements AutoCloseable {
     private final @NonNull AtomicReference<@NonNull String> nextMode=new AtomicReference<>("valid"),lookupMode=new AtomicReference<>("normal");
     private final @NonNull AtomicReference<@Nullable Block> block=new AtomicReference<>();
     private volatile int keyStatus=200;
-    private final @NonNull ServletOidcRpRecipe recipe;
+    private final @NonNull ServletOidcRpRecipe recipe,factoryRecipe;
     private final @NonNull String issuer;
 
     public OidcProviderFixture() throws IOException {
@@ -98,11 +98,12 @@ public final class OidcProviderFixture implements AutoCloseable {
         this.issuer="http://127.0.0.1:"+this.server.getAddress().getPort();
         this.server.createContext("/authorize",this::authorize);this.server.createContext("/token",this::token);this.server.createContext("/jwks",this::keys);this.server.start();
         var config=new ServletOidcRpRecipe.Configuration(URI.create("https://app.example"),URI.create("https://app.example/oidc/callback"),this.issuer,"oidc-rp");
+        // As with several large providers, this metadata does not list S256. The token endpoint still enforces it.
         var metadata=OidcProviderMetadata.withIssuer(this.issuer).authorizationEndpoint(uri("/authorize")).tokenEndpoint(uri("/token"))
-                .jwksUri(uri("/jwks")).codeChallengeMethodsSupported(Set.of("S256")).build();
+                .jwksUri(uri("/jwks")).build();
         OidcClient client=OidcClient.withProviderMetadata(metadata).clientId("oidc-rp").redirectUri(config.callback())
                 .clientAuthentication(ClientAuthentication.noneInstance()).scopes(Set.of("openid")).idTokenSigningAlgorithms(Set.of(JwsAlgorithm.RS256))
-                .issuerParameterPolicy(IssuerParameterPolicy.REQUIRED).requirePkceAdvertised(true).clockSkew(Duration.ZERO)
+                .issuerParameterPolicy(IssuerParameterPolicy.REQUIRED)
                 .pendingAuthorizationLifetime(Duration.ofMinutes(5)).maximumIdTokenAge(Duration.ofMinutes(5)).requestTimeout(Duration.ofSeconds(1))
                 .totalDeadline(Duration.ofSeconds(3)).allowInsecureLoopback(true).clock(this.clock)
                 .jwksSource(RemoteJwksSource.withUri(uri("/jwks")).allowInsecureLoopback(true).clock(this.clock).requestTimeout(Duration.ofSeconds(1))
@@ -116,19 +117,25 @@ public final class OidcProviderFixture implements AutoCloseable {
         var accounts=new ServletOidcRpRecipe.Accounts(){
             @Override public @NonNull Optional<ServletOidcRpRecipe.@NonNull Account> findAndAuthorizeLogin(@NonNull String provider,@NonNull String subject,@NonNull Duration remaining){
                 lookups.incrementAndGet();pause("account");
-                switch(lookupMode.getAndSet("normal")){case "late"->nanoOffset.addAndGet(Duration.ofSeconds(6).toNanos());case "interrupt"->{injectedInterrupt.set(true);Thread.currentThread().interrupt();}case "expire"->clock.advance(301);default->{}}
+                switch(lookupMode.getAndSet("normal")){case "late"->nanoOffset.addAndGet(Duration.ofSeconds(6).toNanos());case "interrupt"->{injectedInterrupt.set(true);Thread.currentThread().interrupt();}case "expire"->clock.advance(301);case "lapse"->clock.advance(180);case "nearly-lapse"->clock.advance(179);default->{}}
                 return enabled.get()&&provider.equals(issuer)&&subject.equals("fixture-sub")?Optional.of(new ServletOidcRpRecipe.Account("alice","tenant")):Optional.empty();
             }
             @Override public boolean authorize(ServletOidcRpRecipe.@NonNull Account account,@NonNull String tenant,@NonNull String id,@NonNull Duration remaining){authorizations.incrementAndGet();pause("authorize");return enabled.get()&&account.tenant().equals(tenant)&&account.id().equals(id);}
         };
         this.recipe=new ServletOidcRpRecipe(config,client,pending,accounts,(peer,remaining)->this.admission.get(),this.clock,
                 ()->System.nanoTime()+this.nanoOffset.get());
+        // The shipped factory, with an HTTPS provider that does not list S256 either. Preparing a login needs no network.
+        String provider="https://login.provider.example";
+        this.factoryRecipe=ServletOidcRpRecipe.create(new ServletOidcRpRecipe.Configuration(config.origin(),config.callback(),provider,"oidc-rp"),
+                OidcProviderMetadata.withIssuer(provider).authorizationEndpoint(URI.create(provider+"/authorize")).tokenEndpoint(URI.create(provider+"/token"))
+                        .jwksUri(URI.create(provider+"/jwks")).build(),ClientAuthentication.noneInstance(),accounts,(peer,remaining)->true);
     }
     public @NonNull ServletOidcRpRecipe recipe(){return this.recipe;}
+    public @NonNull ServletOidcRpRecipe factoryRecipe(){return this.factoryRecipe;}
     boolean takeInjectedInterrupt(){return this.injectedInterrupt.getAndSet(false);}
     void recordCancellation(boolean leftSet,boolean safe){this.interruptLeftSet.set(leftSet);this.interruptPublicationSafe.set(safe);this.interruptObserved.set(true);}
     public @NonNull JsonObject control(@NonNull String command){
-        if(command.startsWith("next/")){String mode=command.substring(5);if(!Set.of("valid","wrong-nonce","missing-nonce","wrong-issuer","wrong-audience","wrong-access-hash","wrong-code-hash","expired","signature","unmapped","old-auth-time","future-auth-time","missing-auth-time","endpoint-unavailable").contains(mode))throw new IllegalArgumentException("Unknown mutation");this.nextMode.set(mode);}
+        if(command.startsWith("next/")){String mode=command.substring(5);if(!Set.of("valid","wrong-nonce","missing-nonce","wrong-issuer","wrong-audience","wrong-access-hash","wrong-code-hash","expired","signature","unmapped","old-auth-time","future-auth-time","future-issued-at","missing-auth-time","host-clock-behind","host-clock-ahead","endpoint-unavailable").contains(mode))throw new IllegalArgumentException("Unknown mutation");this.nextMode.set(mode);}
         else switch(command){
             case "state"->{}
             case "deny"->this.enabled.set(false);
@@ -147,6 +154,8 @@ public final class OidcProviderFixture implements AutoCloseable {
             case "lookup-late"->this.lookupMode.set("late");
             case "lookup-interrupt"->this.lookupMode.set("interrupt");
             case "lookup-expire"->this.lookupMode.set("expire");
+            case "lookup-lapse"->this.lookupMode.set("lapse");
+            case "lookup-nearly-lapse"->this.lookupMode.set("nearly-lapse");
             case "block-token"->this.block.set(new Block("token"));
             case "block-keys"->this.block.set(new Block("keys"));
             case "block-account"->this.block.set(new Block("account"));
@@ -212,11 +221,15 @@ public final class OidcProviderFixture implements AutoCloseable {
                 case "wrong-audience"->claims.put("aud",JsonString.fromValue("attacker-client"));
                 case "wrong-access-hash"->claims.put("at_hash",JsonString.fromValue("wrong"));
                 case "wrong-code-hash"->claims.put("c_hash",JsonString.fromValue("wrong"));
-                case "expired"->claims.put("exp",com.revetsec.json.JsonNumber.fromValue(now.getEpochSecond()));
+                // The client allows 60 seconds in each direction. Each refused value is the first one beyond that allowance.
+                case "expired"->claims.put("exp",com.revetsec.json.JsonNumber.fromValue(now.minusSeconds(60).getEpochSecond()));
                 case "signature"->signer=OTHER;
                 case "unmapped"->claims.put("sub",JsonString.fromValue("unmapped-sub"));
-                case "old-auth-time"->claims.put("auth_time",com.revetsec.json.JsonNumber.fromValue(now.minusSeconds(301).getEpochSecond()));
-                case "future-auth-time"->claims.put("auth_time",com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(1).getEpochSecond()));
+                case "old-auth-time"->claims.put("auth_time",com.revetsec.json.JsonNumber.fromValue(now.minusSeconds(361).getEpochSecond()));
+                case "future-auth-time"->claims.put("auth_time",com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(61).getEpochSecond()));
+                case "future-issued-at"->claims.put("iat",com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(61).getEpochSecond()));
+                case "host-clock-behind"->{claims.put("iat",com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(60).getEpochSecond()));claims.put("auth_time",com.revetsec.json.JsonNumber.fromValue(now.plusSeconds(60).getEpochSecond()));}
+                case "host-clock-ahead"->{claims.put("iat",com.revetsec.json.JsonNumber.fromValue(now.minusSeconds(179).getEpochSecond()));claims.put("exp",com.revetsec.json.JsonNumber.fromValue(now.minusSeconds(59).getEpochSecond()));claims.put("auth_time",com.revetsec.json.JsonNumber.fromValue(now.minusSeconds(360).getEpochSecond()));}
                 case "missing-auth-time"->claims.remove("auth_time");
                 default->{}
             }

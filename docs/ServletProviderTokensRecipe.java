@@ -42,6 +42,7 @@ import java.util.Objects;
 public final class ServletProviderTokensRecipe extends HttpServlet {
     private static final long serialVersionUID = 1L;
     private static final int MAXIMUM_BODY = 32_768;
+    private static final int COOKIE_LIMIT = 16_384;
     private final @NonNull BackendApplication application;
 
     /** Inject current account/admission policy and trusted provider configuration at application startup. */
@@ -91,7 +92,7 @@ public final class ServletProviderTokensRecipe extends HttpServlet {
         Enumeration<String> names = request.getHeaderNames();
         if (names == null) throw new IllegalArgumentException("Request rejected");
         int nameCount = 0, occurrences = 0;
-        long bytes = 0;
+        long bytes = 0, cookies = 0;
         while (names.hasMoreElements()) {
             if (++nameCount > 32) throw new IllegalArgumentException("Request rejected");
             String name = names.nextElement();
@@ -99,12 +100,15 @@ public final class ServletProviderTokensRecipe extends HttpServlet {
             Enumeration<String> values = request.getHeaders(name);
             if (values == null) throw new IllegalArgumentException("Request rejected");
             List<String> copy = new ArrayList<>();
+            // Cookie holds every cookie for the host, so it has its own budget. BackendApplication.Request checks both.
+            boolean cookie = name.equalsIgnoreCase("cookie");
             while (values.hasMoreElements()) {
                 if (++occurrences > 32) throw new IllegalArgumentException("Request rejected");
                 String value = values.nextElement();
-                if (value == null || value.length() > 4096) throw new IllegalArgumentException("Request rejected");
-                bytes += name.length() + value.length();
-                if (bytes > 8192) throw new IllegalArgumentException("Request rejected");
+                if (value == null || value.length() > (cookie ? COOKIE_LIMIT : 4096)) throw new IllegalArgumentException("Request rejected");
+                if (cookie) cookies += value.length();
+                else bytes += name.length() + value.length();
+                if (bytes > 8192 || cookies > COOKIE_LIMIT) throw new IllegalArgumentException("Request rejected");
                 copy.add(value);
             }
             if (copy.isEmpty() || result.putIfAbsent(name, List.copyOf(copy)) != null)

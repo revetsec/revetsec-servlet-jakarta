@@ -93,10 +93,10 @@ After building core and this adapter, run the focused probe with the local Tomca
 
 ```shell
 python3 verification/jwks-container/run.py \
-  --tomcat-archive /private/tmp/apache-tomcat-11.0.27.tar.gz \
-  --core-jar ../revetsec/target/revetsec-1.0.0.jar \
+  --tomcat-archive /private/tmp/apache-tomcat-11.0.30.tar.gz \
+  --core-jar ../revetsec/target/revetsec-1.2.0.jar \
   --core-source ../revetsec \
-  --adapter-jar target/revetsec-servlet-jakarta-1.0.0.jar \
+  --adapter-jar target/revetsec-servlet-jakarta-1.2.0.jar \
   --java-home "$JAVA_HOME" \
   --output /private/tmp/revetsec-jwks-jakarta-container
 ```

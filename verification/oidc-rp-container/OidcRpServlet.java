@@ -52,13 +52,14 @@ public final class OidcRpServlet extends HttpServlet{
                 if(!request.getMethod().equals("GET")||request.getQueryString()!=null||request.getContentLengthLong()>0){send(response,400,JsonObject.builder().put("error","Fixture denied").build());return;}
                 try{send(response,200,this.fixture.control(path.substring("/fixture/".length())));}catch(IllegalArgumentException malformed){send(response,400,JsonObject.builder().put("error","Fixture denied").build());}return;
             }
-            Set<String> priorIds=this.fixture.recipe().sessionIds();
+            ServletOidcRpRecipe selected="1".equals(one(request,"X-Fixture-Factory"))?this.fixture.factoryRecipe():this.fixture.recipe();
+            Set<String> priorIds=selected.sessionIds();
             BufferedResponse buffered=new BufferedResponse(response);
-            this.fixture.recipe().service(request,buffered);
+            selected.service(request,buffered);
             // Observe before clearing, and only consume the explicitly injected fixture cancellation.
             if(this.fixture.takeInjectedInterrupt()){
                 this.fixture.recordCancellation(Thread.currentThread().isInterrupted(),
-                        priorIds.equals(this.fixture.recipe().sessionIds())&&buffered.withheld());
+                        priorIds.equals(selected.sessionIds())&&buffered.withheld());
                 Thread.interrupted();
             }
             buffered.writeTo(response);

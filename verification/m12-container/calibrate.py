@@ -160,7 +160,7 @@ def calibrate(args, repo):
     pin = json.loads((repo/"verification/m12-container/runtime.json").read_text())
     if hashlib.sha512(args.tomcat_archive.read_bytes()).hexdigest() != pin["archiveSha512"]:
         raise RuntimeError("runtime-checksum-mismatch")
-    annotations = [Path.home()/".m2/repository"/name for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar", "com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar", "com/google/errorprone/error_prone_annotations/2.50.0/error_prone_annotations-2.50.0.jar"]]
+    annotations = [Path.home()/".m2/repository"/name for name in ["org/jspecify/jspecify/1.0.1/jspecify-1.0.1.jar", "com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar", "com/google/errorprone/error_prone_annotations/2.54.0/error_prone_annotations-2.54.0.jar"]]
     namespace = "jakarta" if (repo/"src/main/java/com/revetsec/servlet/jakarta").is_dir() else "javax"
     summary = dict(schemaVersion=1, namespace=namespace, success=False, sourceInputs=before, coreJarSha256=sha(args.core_jar),
                    originalAdapterJarSha256=sha(args.adapter_jar), runtime=pin["version"], archiveSha512=pin["archiveSha512"], cases=[])

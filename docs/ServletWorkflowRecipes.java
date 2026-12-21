@@ -150,7 +150,8 @@ public final class ServletWorkflowRecipes {
         return relyingParty.completeRegistrationResult(ceremonyId, body.getBodyWithPersonalData(), operationBinding);
     }
 
-    /** A sign-in Succeeded contains proof; the host verifies the approved account and rotates its session.
+    /** A sign-in Succeeded contains proof. The host verifies the approved account. When isUserVerificationEstablished()
+     * is false, it also asks for another factor. Only then does it rotate its session.
      * ReconciliationRequired and Indeterminate carry no proof; both withhold cookies and redirects. */
     public static WebAuthnAuthenticationResult completeAuthentication(WebAuthnRelyingParty relyingParty,
             String ceremonyId, ServletWebAuthnBodyResult.Read body, OperationBinding operationBinding) {

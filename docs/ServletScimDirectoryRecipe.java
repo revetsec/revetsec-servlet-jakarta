@@ -39,6 +39,8 @@ import java.util.function.LongSupplier;
 @SuppressWarnings("serial")
 public final class ServletScimDirectoryRecipe extends HttpServlet {
     private static final long serialVersionUID=1L;
+    /** The library's default allowance for clock differences between hosts. The validator and the checks here both use it. */
+    private static final Duration CLOCK_SKEW=Duration.ofSeconds(60);
     public static final @NonNull String EXTENSION="urn:example:scim:schemas:extension:Directory:2.0:User";
     public static final @NonNull ScimResourceType USER_TYPE=ScimResourceType.withName("User").id("User").endpoint("/Users").schema(ScimSchema.userInstance())
             .schemaExtensions(List.of(ScimSchemaExtension.fromSchema(ScimSchema.withId(EXTENSION).name("DirectoryLabels").attributes(List.of(
@@ -114,7 +116,7 @@ public final class ServletScimDirectoryRecipe extends HttpServlet {
             @NonNull CredentialPolicy credentialPolicy,@NonNull Admission admission){
         Clock clock=Clock.systemUTC();var keys=RemoteJwksSource.withUri(config.jwks()).clock(clock).requestTimeout(Duration.ofSeconds(1)).maximumKeys(8).maximumResponseBytes(65_536).maximumStaleness(Duration.ZERO).build();
         AccessTokenValidator validator=JwtAccessTokenValidator.withIssuer(config.issuer()).jwksSource(keys).expectedAudiences(Set.of(config.audience().toString())).allowedAlgorithms(Set.of(JwsAlgorithm.RS256)).requiredClaims(Set.of("tenant","scope"))
-                .clockSkew(Duration.ZERO).maximumTokenLength(8192).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).clock(clock).build();
+                .clockSkew(CLOCK_SKEW).maximumTokenLength(8192).requestTimeout(Duration.ofSeconds(1)).totalDeadline(Duration.ofSeconds(3)).clock(clock).build();
         return new ServletScimDirectoryRecipe(config,validator,directory,hasher,credentialPolicy,admission,clock,System::nanoTime,(stage,remaining)->{},65_536);
     }
     ServletScimDirectoryRecipe(@NonNull Configuration config,@NonNull AccessTokenValidator validator,@NonNull Directory directory,@NonNull PasswordHasher hasher,
@@ -290,7 +292,7 @@ public final class ServletScimDirectoryRecipe extends HttpServlet {
     private static @NonNull String string(@NonNull ScimResource resource,@NonNull String name){return resource.getDocument().find(name).filter(JsonString.class::isInstance).map(JsonString.class::cast).map(JsonString::getValue).orElse("");}
     private static @NonNull ScimAttributeSelection selection(@NonNull ScimServiceProvider provider,@NonNull ScimResourceType type,@NonNull HttpServletRequest request){ScimAttributeSelectionResult result=ServletScim.attributeSelectionResultFor(provider,type,request);if(result instanceof ScimAttributeSelectionResult.Rejected rejected)throw new Refused(rejected.getError());return ((ScimAttributeSelectionResult.Succeeded)result).getAttributeSelection();}
     private static @NonNull ScimResponse prepared(@NonNull ScimResponseResult result){if(result instanceof ScimResponseResult.Prepared prepared)return prepared.getResponse();throw new Refused(((ScimResponseResult.Rejected)result).getError());}
-    private void fresh(@NonNull VerifiedAccessToken token,@NonNull Instant began,@NonNull Budget budget){budget.check();Instant now=this.clock.instant();if(now.isBefore(began)||token.getExpiresAt().isEmpty()||!now.isBefore(token.getExpiresAt().orElseThrow()))throw new Refused(ScimError.unauthenticatedInstance());}
+    private void fresh(@NonNull VerifiedAccessToken token,@NonNull Instant began,@NonNull Budget budget){budget.check();Instant now=this.clock.instant();if(now.isBefore(began)||token.getExpiresAt().isEmpty()||!now.minus(CLOCK_SKEW).isBefore(token.getExpiresAt().orElseThrow()))throw new Refused(ScimError.unauthenticatedInstance());}
     private static void rejectQueryCredential(@Nullable String query){
         if(query==null)return;if(query.length()>2048)throw new Refused(ScimError.requestTooLargeInstance());String[] fields=query.split("&",-1);if(fields.length>8)throw new Refused(ScimError.invalidSyntaxInstance());
         for(String field:fields){int equal=field.indexOf('=');String name=equal<0?field:field.substring(0,equal);if(name.length()>128)throw new Refused(ScimError.invalidSyntaxInstance());

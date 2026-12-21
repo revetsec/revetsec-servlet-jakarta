@@ -18,7 +18,7 @@ env:
   # ==================================================================================================
   # Pushed core baseline used by all adapter workflows. Move the full SHA explicitly for later core changes.
   # ==================================================================================================
-  REVETSEC_CORE_SHA: 'bfb5f378c6bcdf14b935a957ad57bd03bc8b6c4e'
+  REVETSEC_CORE_SHA: '15a4e7c15841cf4964616b7d1048fbd9a40c76a2'
 
 permissions:
   contents: read
@@ -147,15 +147,27 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto ${{ matrix.jdk }}
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: ${{ matrix.jdk }}
-          cache: maven
-          # Share a cache across API-diff legs that all resolve the published baseline.
-          cache-dependency-path: |
-            adapter/pom.xml
-            core/pom.xml
+          cache-jdk: true
+
+      # Test and Javadoc resolve different plugins. Both builds depend on the adapter and core POMs.
+      - &maven-path
+        name: Locate Maven repository
+        id: maven
+        run: printf 'repository=%s\n' "$HOME/.m2/repository" >> "$GITHUB_OUTPUT"
+
+      - &adapter-dependencies
+        name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('adapter/pom.xml', 'core/pom.xml', 'adapter/.mvn/**', 'core/.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            setup-java-${{ runner.os }}-x64-maven-
 
       # Rebuild the pinned core while retaining downloaded compatibility baselines.
       - name: Clear cached pinned core
@@ -214,11 +226,14 @@ jobs:
           "${RUNNER_TEMP}/adapter-javadoc-java-distribution.txt"
 
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *adapter-dependencies
 
       - name: Build pinned core with its Javadoc index and warnings-fatal adapter Javadoc
         run: |
@@ -262,7 +277,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
@@ -313,11 +328,25 @@ jobs:
           path: core
           persist-credentials: false
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      # All container jobs build the same pinned core and adapter with the same Maven goals.
+      - *maven-path
+
+      - &container-dependencies
+        name: Cache Maven dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.maven.outputs.repository }}
+          key: ci-maven-${{ runner.os }}-${{ runner.arch }}-container-${{ hashFiles('adapter/pom.xml', 'core/pom.xml', 'adapter/.mvn/**', 'core/.mvn/**') }}
+          restore-keys: |
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-container-
+            ci-maven-${{ runner.os }}-${{ runner.arch }}-test-
+            setup-java-${{ runner.os }}-x64-maven-
       - name: Build pinned core and adapter
         run: |
           python3 adapter/scripts/ci-clear-pinned-core.py
@@ -357,8 +386,8 @@ jobs:
     needs: drift
     env:
       # Match the dependency in the pinned core's postgresql-pending-store example.
-      M12_PYRANID_VERSION: '4.9.0'
-      M12_PYRANID_SHA256: 'e29b07bf48dcb47e80d7d1564cc84ef9558663331383fd52f04baea6b7b68a4f'
+      M12_PYRANID_VERSION: '4.10.1'
+      M12_PYRANID_SHA256: 'ccac8232583b4925e3e8e1ae826a8ab55e29ff7038c5590b773a0815a1ea9279'
     steps:
       - name: Check out adapter
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -379,11 +408,14 @@ jobs:
           path: core
           persist-credentials: false
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *container-dependencies
       - name: Build pinned core and adapter
         run: |
           python3 adapter/scripts/ci-clear-pinned-core.py
@@ -478,11 +510,14 @@ jobs:
           path: core
           persist-credentials: false
       - name: Set up Corretto 21
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '21'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *container-dependencies
       - name: Build pinned core and adapter
         run: |
           python3 adapter/scripts/ci-clear-pinned-core.py
@@ -540,11 +575,14 @@ jobs:
           path: core
           persist-credentials: false
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *container-dependencies
       - name: Build pinned core and adapter
         run: |
           python3 adapter/scripts/ci-clear-pinned-core.py
@@ -602,11 +640,14 @@ jobs:
           path: core
           persist-credentials: false
       - name: Set up Corretto 17
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: corretto
           java-version: '17'
-          cache: maven
+          cache-jdk: true
+
+      - *maven-path
+      - *container-dependencies
       - name: Build pinned core and adapter
         run: |
           python3 adapter/scripts/ci-clear-pinned-core.py

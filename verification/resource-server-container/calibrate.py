@@ -46,7 +46,7 @@ def main():
     definitions=[
         ("cross-tenant-object-binding",[("if(!account.tenant().equals(claim.getValue())||!account.tenant().equals(segments[2])||!account.id().equals(segments[3]))throw new Denied(403,null,null);","")],"jwt-cross-tenant-object-denied"),
         ("skip-final-current-policy",[("payload(value);budget.check();fresh(proof,scope);\n                if(!this.accounts.authorize(account,proof.getIssuer(),subject,clientId,operation,budget.remaining()))throw new Denied(403,null,null);budget.check();fresh(proof,scope);","payload(value);budget.check();fresh(proof,scope);")],"jwt-generation-change-while-read-withholds-data"),
-        ("ignore-exact-expiry",[("if(!this.clock.instant().isBefore(proof.getExpiresAt().orElseThrow()))throw new Denied(401,BearerError.INVALID_TOKEN,scope);","")],"jwt-exact-expiry-after-data-refuses-output"),
+        ("ignore-exact-expiry",[("if(!this.clock.instant().minus(CLOCK_SKEW).isBefore(proof.getExpiresAt().orElseThrow()))throw new Denied(401,BearerError.INVALID_TOKEN,scope);","")],"jwt-exact-expiry-after-data-refuses-output"),
         ("retain-rejected-acquired-token",[("this.acquisition.invalidate(token);","")],"exact-rejected-acquired-instance-is-invalidated")]
     for name,replacements,expected in definitions:
         for old,new in replacements:

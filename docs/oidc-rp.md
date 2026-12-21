@@ -35,12 +35,19 @@ Configure the exact HTTPS origin, `/oidc/callback` URI, issuer and client ID at
 startup. Provider metadata and client authentication are trusted startup inputs.
 The production factory accepts HTTPS provider configuration, the normal outbound
 URI/runtime protections, fixed metadata endpoints and trusted JWKS location. It
-permits RS256, requires advertised S256 PKCE and an exact callback `iss` parameter,
-uses no compatibility mode, zero JWT clock skew, a five-minute ID-token age and a
-five-minute pending lifetime. The host requests `max_age=300` and `prompt=login`;
-a provider must support this explicit profile, both selected response modes and
-issuer response binding. This profile does not establish MFA merely from an
-accepted login. The app supplies any additional authentication-strength policy.
+permits RS256, requires an exact callback `iss` parameter, uses no compatibility
+mode, the library's default 60-second clock skew, a five-minute ID-token age and a
+five-minute pending lifetime. The host's own time checks before it publishes a
+session use the same 60 seconds, so a host clock that runs slightly behind or
+ahead of the provider's does not reject a valid login. The host requests `max_age=300` and `prompt=login`; a provider must
+support this explicit profile, both selected response modes and issuer response
+binding. This profile does not establish MFA merely from an accepted login. The
+app supplies any additional authentication-strength policy.
+
+Every login sends a fresh S256 PKCE challenge, and the provider should enforce it.
+The factory does not require the provider to advertise S256, because several large
+providers support it without listing it in their metadata. If yours does list it,
+you can add `requirePkceAdvertised(true)` to the client builder.
 
 `Accounts.findAndAuthorizeLogin` is a current, bounded, read-only lookup by the
 validated issuer + subject. Return an existing eligible local account or deny;
@@ -66,7 +73,11 @@ operations or reconstruct a withheld login through a later read.
 2. The browser explicitly POSTs its `csrf` value to `/oidc/login/query` or
    `/oidc/login/form-post`. An allowed `BrowserRequestOriginPolicy` result, one session cookie, one form media
    value and an exact bounded form are required. Only one pending attempt may
-   belong to that current anonymous session. The host reserves its bounded state,
+   belong to that current anonymous session. A new login replaces an unfinished
+   attempt, for example after the user pressed Back at the provider. While a
+   callback for that attempt is running, a new login returns 409 instead. A late
+   callback for a replaced attempt is refused and leaves the newer attempt usable.
+   The host reserves its bounded state,
    calls `OidcClient.beginAuthentication`, and saves the opaque browser-bound
    pending authorization **before** emitting a provider redirect or pending cookie.
    Unavailable, refused, late or indeterminate save releases neither.
@@ -75,11 +86,15 @@ operations or reconstruct a withheld login through a later read.
    emit no body/cookie and preserve the attempt. Malformed duplicates, query/body
    protocol splits and unavailable/oversized input do not reach completion.
 4. A supported callback must carry the same current anonymous browser session and
-   protected pending cookie. A present Origin must be the exact configured provider
-   origin. The host reserves one attempt before token/key/account work; core
-   atomically consumes the opaque record and validates state, exact issuer/client/
-   callback/response mode, S256 redemption, ID-token signature/issuer/audience,
-   signed nonce/authentication time and applicable `at_hash`/`c_hash`.
+   protected pending cookie. A present Origin must be the exact configured
+   provider origin. The form callback also accepts a single `Origin: null`.
+   Browsers send it when the provider page uses `Referrer-Policy: no-referrer`,
+   Keycloak's default. That value identifies nobody; the checks in this step
+   still bind the login. The host reserves one attempt before token/key/account
+   work; core atomically consumes the opaque record and validates state, exact
+   issuer/client/callback/response mode, S256 redemption, ID-token
+   signature/issuer/audience, signed nonce/authentication time and applicable
+   `at_hash`/`c_hash`.
 5. Only `OidcAuthenticationResult.Succeeded` reaches current account lookup. A final
    check requires the same current session/attempt, fresh token/authentication time,
    pending lifetime and original budget. Success replaces the anonymous session
@@ -125,9 +140,10 @@ clock explicitly catches up after rollback; this is not a production clock
 fallback or a shared-clock/platform qualification.
 
 State is volatile and single process. Restart discards local sessions and attempts.
-The pending store has no public binding-discard operation: an abandoned opaque
-record can remain charged until its five-minute expiry, while closed host admission
-prevents it from authenticating. A distributed/restart-safe deployment needs
+The pending store has no public binding-discard operation: the opaque
+record of an abandoned or replaced attempt can remain charged until its five-minute
+expiry, while closed host admission prevents it from authenticating. Limit how often
+one client can start a login in `Admission`. A distributed/restart-safe deployment needs
 application-owned durable atomic pending/session transitions, coordinated recovery,
 clock/platform admission and trusted connection/deployment policy. These sources
 make no such deployment claim.
@@ -136,7 +152,7 @@ A busy refusal before claiming an attempt permits an explicit later user action;
 there is no automatic loop. A claimed completion cannot be replayed after failure,
 including an uncertain pending removal, rejected token or late account result.
 Malformed input that never loads pending state leaves it bounded until expiry;
-a user can explicitly end the local session before starting another flow. A
+the user can start another login at any time. A
 failed or uncertain save emits no authorization URL; a matching later row never
 rescues the withheld redirect. A socket failure after rotation may leave an
 unreachable bounded session, and the old cookie does not reconstruct its ID.
@@ -146,31 +162,37 @@ unreachable bounded session, and the old cookie does not reconstruct its ID.
 Configure actual HTTPS/trusted-proxy authority and socket-peer context, header,
 body/read, connection, worker and queue limits, and ambiguous-framing rejection
 before traffic. Forwarding fields never select policy here. Raw path aliases,
-header occurrence/text budgets and query presence remain checked. The adapter
-reads at most 32769 callback bytes to detect 32768-byte overflow, preserving raw
-Content-Type occurrences and split channels. Local action bodies have a 128-byte
-cap. No `getParameter*`, Servlet cookie/session conversion or body-consuming
-filter may run first. An upstream that already combines/removes physical headers
-requires independent edge rejection; this host cannot recover lost bytes.
+header occurrence/text budgets and query presence remain checked. The host reads
+only its own two cookies and refuses a second occurrence of either name. Cookies
+that other applications set on the same host are ignored, whatever they contain.
+The `Cookie` header may hold up to 16384 characters; every other header value is
+limited to 4096 characters and all of them together to 8192. The container's own
+header limit applies first, and Tomcat's default is 8 KiB for all request
+headers. The adapter reads at most 32769 callback bytes to detect 32768-byte
+overflow, preserving raw Content-Type occurrences and split channels. Local
+action bodies have a 128-byte cap. No `getParameter*`, Servlet cookie/session
+conversion or body-consuming filter may run first. An upstream that already
+combines/removes physical headers requires independent edge rejection; this host
+cannot recover lost bytes.
 
 The [runner](../verification/oidc-rp-container/run.py) requires exact selected
-core and adapter JAR SHA256 values, checks the reviewed Tomcat 11.0.27 SHA512,
+core and adapter JAR SHA256 values, checks the reviewed Tomcat 11.0.30 SHA512,
 compiles/audits actual source with Java 17 warnings fatal, and verifies actual
 runtime `OidcClient` and `ServletOAuth` JAR origins. Use fresh output:
 
 ```sh
 python3 verification/oidc-rp-container/calibrate.py \
-  --tomcat-archive /private/tmp/apache-tomcat-11.0.27.tar.gz \
-  --core-jar ../revetsec/target/revetsec-1.0.0.jar \
+  --tomcat-archive /private/tmp/apache-tomcat-11.0.30.tar.gz \
+  --core-jar ../revetsec/target/revetsec-1.2.0.jar \
   --core-sha256 '<exact selected core SHA256>' \
-  --adapter-jar target/revetsec-servlet-jakarta-1.0.0.jar \
+  --adapter-jar target/revetsec-servlet-jakarta-1.2.0.jar \
   --adapter-sha256 '<exact selected adapter SHA256>' \
   --java-home "$JAVA_HOME" \
   --output /private/tmp/revetsec-s1-jakarta-evidence
 ```
 
 `--annotations-repository` selects pinned JSpecify 1.0.1, JSR305 3.0.2 and Error
-Prone annotations 2.50.0. A green control run is required before four
+Prone annotations 2.54.0. A green control run is required before four
 private application-host plants: cross-browser admission bypass, current-account
 bypass, skipped final current-session check and ignored caller interruption.
 Only the expected named live-container assertion with successful owned-process/

@@ -4,6 +4,24 @@ All notable changes to revetsec-servlet-jakarta are recorded in this file.
 
 Each release gets a `## X.Y.Z (YYYY-MM-DD)` heading with Added, Changed, Fixed, Security and Migration Notes sections as needed. A security fix names its GHSA or CVE ID. Each release also states the minimum Revetsec core version and the Servlet API version it requires.
 
+## 1.2.0 (2026-12-21)
+
+Requires Revetsec core 1.2.0, Jakarta Servlet API 6.1.0 and Java 17 or newer.
+
+### Added
+
+- `ServletDpop` checks a request's DPoP-bound access token and its proof with core's `DpopAccessTokenValidator`. It passes the undecoded request URI and every header occurrence, and uses no host or forwarding header. The [resource-server guide](docs/resource-server.md#dpop-bound-tokens) has a complete example.
+
+### Changed
+
+- The passkey guide covers security keys as a second factor and the additional factor that a passkey without user verification needs. The passkey recipe does not sign in a passkey whose user verification is not established.
+- The logout guide describes the sealed pending cookie, the CSRF form field and the `form-action` origins.
+
+### Fixed
+
+- The OIDC and SAML recipes let a new sign-in replace one that the user left unfinished. They answer 409 only while a callback for that attempt is being processed, or when the session has ended or is already signed in.
+- The OIDC, SAML, resource-server and SCIM directory recipes use the library's default clock skew, and their own time checks allow the same difference.
+
 ## 1.1.0 (2026-11-30)
 
 Requires Revetsec core 1.1.0, Jakarta Servlet API 6.1.0 and Java 17 or newer.
